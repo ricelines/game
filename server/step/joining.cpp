@@ -39,9 +39,8 @@ bool newcomer_available(const catalog::State &catalog, const nlohmann::json &new
 }
 } // namespace
 JoinResult create_join(const net::JoinRequest &request, net::Profiles &profiles,
-                       perm::State &permissions, ObjectState &objects,
-                       const catalog::State &catalog, const nlohmann::json &newcomer, ModelId model,
-                       const Clock &clock) {
+                       perm::State &permissions, ObjectState &objects, catalog::State &catalog,
+                       const nlohmann::json &newcomer, ModelId model, const Clock &clock) {
   JoinResult result;
   const auto name = trim(request.name);
   const auto characters = std::count_if(name.begin(), name.end(),
@@ -81,6 +80,8 @@ JoinResult create_join(const net::JoinRequest &request, net::Profiles &profiles,
   profile.id = result.player;
   profile.name = name;
   profile.body = created.root;
+  // The body carries its player's name, as heard speech and observations show it.
+  catalog.instance_text.rows[created.root.bits].name = name;
   profile.key_hashes.push_back(net::hash_key(result.key));
   net::put_profile(profiles, std::move(profile));
   result.objects = std::move(created.objects);

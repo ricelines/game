@@ -153,6 +153,8 @@ void check_joining(const Json &plan, catalog::State &catalog, react::State &reac
           "join did not allocate the next player");
   const auto &profile = net.profiles.rows.at(joined.player);
   const auto body = profile.body;
+  require(catalog.instance_text.rows.at(body.bits).name == "New arrival",
+          "a joined body does not carry its player's name");
   const auto ids = identity(objects.objects);
   require(profile.name == "New arrival" && profile.roles.empty() &&
               profile.connection_modes == net::modes(net::Mode::Play) &&
