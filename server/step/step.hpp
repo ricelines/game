@@ -847,8 +847,7 @@ void import_assets(std::vector<catalog::Asset>, catalog::Assets &);
 void install_models(const Json &, const catalog::Assets &, const catalog::Scripts &,
                     const react::Terms &, catalog::Models &, catalog::ModelTexts &,
                     react::ModelSettings &, Symbols &);
-std::vector<Handle> install_objects(const Json &, Symbols &,
-                                    const amber::catalog::State &catalog_state,
+std::vector<Handle> install_objects(const Json &, Symbols &, amber::catalog::State &catalog_state,
                                     const react::Terms &, amber::ObjectState &objects_state, Step);
 void install_properties(const Json &, const Symbols &, amber::react::State &react_state, Step,
                         double hz);

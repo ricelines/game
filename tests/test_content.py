@@ -2062,6 +2062,8 @@ def test_joined_player_can_build_sell_and_rejoin_after_restore(tmp_path, baked_p
                 )
             )
             assert math.dist(observed["self"]["at"], [0, 0, 0]) < 0.1
+            # A newcomer arrives beside the port and can see where they are.
+            assert any(row.get("says", {}).get("name") == "Port Zero" for row in observed["things"])
             assert (await session.tool("do", {"action": "engine.balance"}))["balance"] == 0
             moved = await cli.run(
                 cli.parser().parse_args(

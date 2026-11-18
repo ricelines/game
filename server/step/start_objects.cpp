@@ -10,9 +10,8 @@ lifecycle::Created install_object(const catalog::State &catalog, ObjectState &ob
                                 init);
 }
 std::vector<Handle> install_objects(const Json &plan, Symbols &symbols,
-                                    const amber::catalog::State &catalog_state,
-                                    const react::Terms &terms, amber::ObjectState &objects_state,
-                                    Step now) {
+                                    amber::catalog::State &catalog_state, const react::Terms &terms,
+                                    amber::ObjectState &objects_state, Step now) {
   std::vector<Handle> created;
   for (const auto &row : plan.at("objects")) {
     const auto model = symbols.models.at(row.at("model").get<std::string>());
@@ -44,6 +43,8 @@ std::vector<Handle> install_objects(const Json &plan, Symbols &symbols,
     if (row.contains("material"))
       init.material = detail::term(terms, row.at("material"));
     const auto result = install_object(catalog_state, objects_state, model, init);
+    if (row.contains("name"))
+      catalog_state.instance_text.rows[result.root.bits].name = row.at("name").get<std::string>();
     if (!symbols.objects.emplace(row.at("key").get<std::string>(), result.root).second)
       throw std::invalid_argument("duplicate initial object symbol");
     created.insert(created.end(), result.objects.begin(), result.objects.end());

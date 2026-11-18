@@ -177,6 +177,16 @@
       "author": 1
     },
     {
+      "key": "port",
+      "file": "models/port.py",
+      "material": "base.stone",
+      "text": {
+        "name": "Monorail port",
+        "description": "A covered platform where the monorail stops. Newcomers arrive beside it."
+      },
+      "author": 1
+    },
+    {
       "key": "rail12",
       "file": "models/rail.py",
       "material": "base.steel",
@@ -1225,6 +1235,40 @@
         "copy"
       ],
       "seed": true,
+      "maker": 1,
+      "group": 1,
+      "group_rights": [
+        "use",
+        "take",
+        "move",
+        "edit",
+        "copy",
+        "transfer",
+        "destroy"
+      ]
+    },
+    {
+      "key": "street.port_zero",
+      "model": "port",
+      "name": "Port Zero",
+      "owner": 1,
+      "at": [
+        0,
+        -6,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0.0,
+        1.0
+      ],
+      "flags": [
+        "static"
+      ],
+      "state": {},
+      "settings": {},
+      "preset": [],
       "maker": 1,
       "group": 1,
       "group_rights": [

@@ -329,6 +329,9 @@ int main(int argc, char **argv) {
           models.rows[symbols.models.at(row.at("model").get<std::string>())].parts.size();
     require(created.size() == plan.at("objects").size() + expected_children,
             "ordinary declared child objects must actually exist");
+    require(catalog_state.instance_text.rows.at(symbols.objects.at("street.port_zero").bits).name ==
+                "Port Zero",
+            "a start-file object keeps the name it declares");
     install_properties(plan, symbols, react_state, 0, 20);
     react::AuthoredRelations &relations = react_state.authored_relations;
     react::DeferredEffects initial;
