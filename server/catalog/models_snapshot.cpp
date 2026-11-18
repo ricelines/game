@@ -149,5 +149,9 @@ void write_authored_texts(snap::Output &out, const AuthoredTexts &texts, ObjectS
 }
 void read_authored_texts(snap::Input &in, AuthoredTexts &texts) {
   read_rows(in, texts.rows, authored_text<snap::Input>);
+  texts.by_target.clear();
+  for (const auto &row : texts.rows)
+    if (row.id)
+      texts.by_target[row.target.bits].push_back(row.id);
 }
 } // namespace amber::catalog

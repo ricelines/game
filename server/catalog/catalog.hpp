@@ -36,6 +36,8 @@ struct AuthoredText {
 };
 struct AuthoredTexts {
   std::vector<AuthoredText> rows{AuthoredText{}};
+  // The other end of each text's target relation (S1): an object's texts by id.
+  std::unordered_map<std::uint64_t, std::vector<TextId>> by_target;
 };
 TextId append_authored_text(AuthoredTexts &, Handle, PlayerId, double created_s, AuthoredTextKind,
                             std::string);

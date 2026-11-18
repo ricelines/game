@@ -637,23 +637,10 @@ int main(int argc, char **argv) {
             "structured full row and separate maker claim");
     require(!seen->contains("actions"),
             "unreachable visible objects must omit action signatures from observations");
-    const auto &observed_values = (*seen)["measured"]["values"];
-    require(
-        !observed_values.contains("novel.observed5") &&
-            !observed_values.contains("novel.observed12") &&
-            !observed_values.contains("novel.observed14") &&
-            observed_values["novel.observed6"] == 0 && observed_values["novel.observed7"] == 7 &&
-            observed_values["novel.observed8"] == 8 && observed_values["novel.observed9"] == 9 &&
-            observed_values["novel.observed10"] == 10 &&
-            observed_values["novel.observed11"] == 11 &&
-            observed_values["novel.observed13"] == 13 &&
-            observed_values["novel.observed15"] == 15 && observed_values["novel.observed16"] == 1,
-        "compact look hid arbitrary relevant values or exposed absent/global-only defaults");
-    require((*seen)["elaborated"].size() == 1 && (*seen)["elaborated"][0]["id"] == detail_id &&
-                (*seen)["elaborated"][0]["text"] == "A worn brass edge" &&
-                (*seen)["elaborated"][0]["author"] == "p:1" &&
-                (*seen)["elaborated"][0]["created_s"] == 12,
-            "public detail lost its provenance, merged maker claims or exposed a refusal");
+    require(!(*seen)["measured"].contains("values") && !(*seen)["measured"].contains("asset") &&
+                !(*seen)["measured"].contains("params") && !seen->contains("elaborated") &&
+                (*seen)["measured"].contains("material"),
+            "a look row carries S5.3's measured fields only; values and details are inspect's");
     require(find(first["things"], held) && (*find(first["things"], held))["held"].get<bool>(),
             "held object included by real custody relationship");
     const auto *far_row = find(first["far"], far);
@@ -708,25 +695,14 @@ int main(int argc, char **argv) {
             "same-step model edit failed to restore declared body actions");
     ambient_lux = 1;
     const auto dark = look(call).fields;
-    require(!find(dark["things"], visible)->at("lit").get<bool>(),
+    require(!find(dark["things"], visible)->value("lit", true),
             "next look did not recompute lighting after ambient changed in the same step");
     ambient_lux = 120;
     const auto lit = look(call).fields;
-    require(find(lit["things"], visible)->at("lit").get<bool>(),
+    require(find(lit["things"], visible)->value("lit", true),
             "next look did not restore current lighting");
     model_settings.rows[1][7] = Value(17.0);
-    const auto setting_changed = look(call).fields;
-    require(find(setting_changed["things"], visible)
-                    ->at("measured")
-                    .at("values")
-                    .at("novel.observed7") == 17,
-            "compact look did not replace a short row after arbitrary authored setting change");
     authored_texts.rows[detail_id].text = "A polished brass edge";
-    const auto rewritten = look(call).fields;
-    const auto *rewritten_row = find(rewritten["things"], visible);
-    require(rewritten_row && (*rewritten_row)["elaborated"][0]["text"] == "A polished brass edge" &&
-                (*rewritten_row)["says"]["name"] == "Claimed giant",
-            "same-step detail rewrite remained hidden behind an unchanged observation row");
     react::ScriptStates &states = react_state.states;
     react::RuleVersions &rules = react_state.rules;
     react::DeferredEffects effects;
@@ -882,10 +858,9 @@ int main(int argc, char **argv) {
     require(!inspect(call).fields["ok"].get<bool>(), "plot lookup accepted reserved ID zero");
     call.request.fields = {{"target", "plot:999"}};
     require(!inspect(call).fields["ok"].get<bool>(), "plot lookup accepted nonexistent ID");
-    call.request.fields = Json::object();
-    const auto refreshed = look(call).fields;
-    require(find(refreshed["things"], visible)->at("measured").at("values").at("test.t1") == 73,
-            "next look reads a changed visible value in the same step");
+    call.request.fields = {{"target", to_string(visible)}};
+    require(inspect(call).fields["values"]["test.t1"] == 73,
+            "inspection reads a changed visible value in the same step");
     require(!current["rights"]["take"]["allowed"].get<bool>(),
             "inspect exposes actual denial without requiring Use to inspect");
     observe::emit_sound(
@@ -946,13 +921,13 @@ int main(int argc, char **argv) {
     require(look(call).fields["self"]["zone"] == "Copper room",
             "zone display did not use its current instance name");
     catalog_state.instance_text.rows[zone.bits].name.clear();
-    require(look(call).fields["self"]["zone"] == "",
+    require(!look(call).fields["self"].contains("zone"),
             "intentional empty instance name fell back to the model name");
     catalog_state.instance_text.rows.erase(zone.bits);
     require(look(call).fields["self"]["zone"] == "Workshop",
             "removing instance text did not restore the model name");
     model_text.rows.erase(4);
-    require(look(call).fields["self"]["zone"] == "",
+    require(!look(call).fields["self"].contains("zone"),
             "zone without authored text did not use an empty name");
     vi::remove_session(views, hearing, 11);
     require(!views.rows.contains(11) && !hearing.queues.contains(11),

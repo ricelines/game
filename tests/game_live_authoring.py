@@ -200,7 +200,7 @@ class Journey:
         until = time.monotonic() + 60
         while time.monotonic() < until:
             observed = await self.tool(actor, "look", limit=1)
-            if observed["self"]["intent"] is None:
+            if observed["self"].get("intent") is None:
                 goods = await self.tool(actor, "inspect", target=target)
                 require(
                     math.dist(observed["self"]["at"], goods["position"]) < 1.6,

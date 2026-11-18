@@ -181,7 +181,7 @@ async def enter_cafe(player, observation, evidence):
         until = time.perf_counter() + 20
         while time.perf_counter() < until:
             current = await player.request("look", limit=1)
-            if current["self"]["intent"] is None:
+            if current["self"].get("intent") is None:
                 require(
                     math.dist(current["self"]["at"], point) < 0.65,
                     "ordinary navigation stopped before the S12 approach goal",

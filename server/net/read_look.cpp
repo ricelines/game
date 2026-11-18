@@ -3,58 +3,6 @@
 #include "view_private.hpp"
 
 namespace amber::net {
-namespace {
-void referenced_settings(const Json &value, const react::Terms &terms,
-                         std::unordered_set<TermId> &selected) {
-  if (value.is_string()) {
-    const auto found = terms.by_name.find(value.get_ref<const std::string &>());
-    if (found != terms.by_name.end() && terms.rows[found->second].source == react::Source::Setting)
-      selected.insert(found->second);
-  } else if (value.is_object()) {
-    for (auto field = value.begin(); field != value.end(); ++field) {
-      // Explicit term fields may use IDs; ordinary numeric scalar bindings are
-      // constants, not term IDs.
-      if (field.key() == "term" && field->is_number_unsigned()) {
-        const auto id = field->get<std::uint64_t>();
-        if (id < terms.rows.size() && terms.rows[id].source == react::Source::Setting)
-          selected.insert(static_cast<TermId>(id));
-      } else
-        referenced_settings(field.value(), terms, selected);
-    }
-  } else if (value.is_array())
-    for (const auto &item : value)
-      referenced_settings(item, terms, selected);
-}
-ObjectDescription seen_description(const amber::catalog::State &catalog_state,
-                                   const amber::react::State &react_state,
-                                   const react::ValueRead &values, Handle object, Step now,
-                                   double hz) {
-  auto &models = catalog_state.models;
-  auto &parameters = catalog_state.parameters;
-  auto &assets = catalog_state.assets;
-
-  auto &inspection_terms = react_state.inspection_terms;
-
-  const auto &asset = view_detail::asset(models, parameters, assets, values, object);
-  std::unordered_set<TermId> selected(asset.replicated.begin(), asset.replicated.end());
-  referenced_settings(asset.manifest.at("bindings"), values.terms, selected);
-  const auto model = values.model_settings.rows.find(values.identity.model[object.slot()]);
-  const auto plot = values.plot_settings.rows.find(values.plots[object.slot()]);
-  std::vector<TermId> inspected;
-  inspected.reserve(inspection_terms.size());
-  for (const auto id : inspection_terms) {
-    const auto &term = values.terms.rows[id];
-    const bool instance = id < values.instance_settings.columns.size() &&
-                          values.instance_settings.columns[id].get(object.slot());
-    if (term.source != react::Source::Setting || term.combine != react::Combine::None || instance ||
-        (model != values.model_settings.rows.end() && model->second.contains(id)) ||
-        (plot != values.plot_settings.rows.end() && plot->second.contains(id)) ||
-        selected.contains(id))
-      inspected.push_back(id);
-  }
-  return view_detail::describe(catalog_state, values, object, now, hz, inspected);
-}
-} // namespace
 std::vector<TermId> object_action_ids(const catalog::Models &models,
                                       const catalog::Scripts &scripts,
                                       const react::InstanceScripts &instances,
@@ -171,8 +119,9 @@ std::vector<PreparedThing> describe_things(const catalog::State &catalog_state,
   std::vector<PreparedThing> result;
   result.reserve(seen.size());
   for (const auto &thing : seen) {
-    auto description =
-        seen_description(catalog_state, react_state, values, thing.object, clock.step, clock.hz);
+    // A look describes what is seen; values and elaborated details are inspect's.
+    auto description = describe_object(thing.object, values.identity, catalog_state, values, {},
+                                       clock.step, clock.hz);
     if (thing.reachable)
       description.actions =
           object_actions(catalog_state.models, catalog_state.scripts, react_state.installations,
@@ -229,7 +178,6 @@ net::Reply read_look(const amber::catalog::State &catalog_state,
     const auto player_actions = net::player_actions(react_state.native_declarations, values);
     auto result =
         net::observation(clock.step, clock.hz, self, things, far, body_actions, player_actions);
-    result["action_spaces"] = view_detail::action_spaces(react_state);
     auto &row = sessions.rows[call.session];
     row.player = call.principal.player;
     row.body = body;

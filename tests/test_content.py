@@ -2158,3 +2158,18 @@ def test_joined_player_can_build_sell_and_rejoin_after_restore(tmp_path, baked_p
             await native.stop()
 
     asyncio.run(restored())
+
+
+def test_look_stays_within_its_byte_budget(tmp_path, baked_plan):
+    """Agents read a look every turn; v1 lost runs to oversized observations."""
+    sizes = {}
+
+    async def exercise(owner, tenant):
+        view = await owner.request("look")
+        sizes["first"] = len(json.dumps(view, separators=(",", ":")))
+        sizes["things"] = len(view["things"])
+
+    asyncio.run(live_land_world(tmp_path, baked_plan, exercise))
+    print("look bytes", sizes)
+    assert sizes["things"] > 10
+    assert sizes["first"] < 12000

@@ -104,7 +104,7 @@ async def wait_arrival(player, point):
     until = time.perf_counter() + 15
     while time.perf_counter() < until:
         observed = await player.request("look", limit=1)
-        if observed["self"]["intent"] is None:
+        if observed["self"].get("intent") is None:
             require(
                 math.dist(observed["self"]["at"], point) < 0.65,
                 "navigation ended before reaching its approach point",
@@ -197,7 +197,7 @@ async def run(args, evidence, artifacts, summary):
             require(walking.get("effect") == "started", "ongoing held-load navigation failed")
             before = await mira.request("look", limit=1)
             require(
-                before["self"]["intent"] and before["self"]["holding"] == door,
+                before["self"].get("intent") and before["self"].get("holding") == door,
                 "snapshot setup must contain active navigation and held compound together",
             )
             summary["before"] = {
@@ -219,8 +219,8 @@ async def run(args, evidence, artifacts, summary):
             after = await mira.request("look", limit=1)
             require(
                 after["self"]["h"] == before["self"]["h"]
-                and after["self"]["holding"] == door
-                and after["self"]["intent"] == before["self"]["intent"],
+                and after["self"].get("holding") == door
+                and after["self"].get("intent") == before["self"].get("intent"),
                 "actual body/held assembly/navigation intent did not survive automatic restore",
             )
             for handle, expected in (

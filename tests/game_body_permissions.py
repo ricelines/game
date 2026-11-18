@@ -133,7 +133,7 @@ async def exercise(args, evidence, player_id, key):
         require(
             first_hold.get("ok")
             and not first_hold.get("script_errors")
-            and (await player.request("look", limit=1))["self"]["holding"] == source["h"],
+            and (await player.request("look", limit=1))["self"].get("holding") == source["h"],
             "a configured starting body could not immediately grasp its owner's item",
         )
         amount = 0.00002
@@ -216,7 +216,7 @@ async def exercise(args, evidence, player_id, key):
         require(renewed.startswith("g:"), "installation returned a noncanonical grant identity")
         require(
             (await player.act("base.hold", source["h"])).get("ok")
-            and (await player.request("look", limit=1))["self"]["holding"] == source["h"],
+            and (await player.request("look", limit=1))["self"].get("holding") == source["h"],
             "explicit renewed Take did not restore actual grasp",
         )
         require((await player.act("base.release"))["ok"], "renewed item could not be released")
@@ -233,7 +233,7 @@ async def exercise(args, evidence, player_id, key):
             "expired goods grant stayed active or unrelated avatar consent disappeared",
         )
         require(
-            (await player.request("look", limit=1))["self"]["holding"] is None,
+            (await player.request("look", limit=1))["self"].get("holding") is None,
             "expired grasp changed the attachment",
         )
     return dict(

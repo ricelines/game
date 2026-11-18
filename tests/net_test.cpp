@@ -39,7 +39,7 @@ void canonical_observation() {
   require(second == first && second.contains("body_actions"),
           "native observation remains full for gateway-owned session compaction");
   require(first["self"]["h"] == to_string(receiver) && first["self"]["at"].size() == 3 &&
-              first["self"]["zone"] == "" && first.contains("heard") &&
+              !first["self"].contains("zone") && first.contains("heard") &&
               !first["things"][0].contains("lux"),
           "S5 fields and boolean light projection");
   thing.description.measured["size"] = 5;

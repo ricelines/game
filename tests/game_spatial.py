@@ -49,8 +49,10 @@ class World:
         while time.perf_counter() < until:
             observed = await self.look(player, 1)
             own = observed["self"]
-            trace.append({"step": observed["step"], "position": own["at"], "intent": own["intent"]})
-            if own["intent"] is None:
+            trace.append(
+                {"step": observed["step"], "position": own["at"], "intent": own.get("intent")}
+            )
+            if own.get("intent") is None:
                 return observed, intent
             await asyncio.sleep(0.05)
         raise AssertionError(f"{label}: normal navigation timed out; actual trace retained")

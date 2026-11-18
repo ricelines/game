@@ -215,13 +215,16 @@ namespace amber::net::view_detail {
 ObjectDescription describe(const catalog::State &catalog_state, const react::ValueRead &values,
                            Handle h, Step now, double hz, std::span<const TermId> inspected) {
   auto result = describe_object(h, values.identity, catalog_state, values, inspected, now, hz);
-  for (const auto &entry : catalog_state.authored_text.rows)
-    if (entry.id && entry.target == h && entry.kind == catalog::AuthoredTextKind::Detail)
-      result.elaborated.push_back({{"id", entry.id},
-                                   {"elaborated", true},
-                                   {"text", entry.text},
-                                   {"author", "p:" + std::to_string(entry.author)},
-                                   {"created_s", entry.created_s}});
+  const auto &texts = catalog_state.authored_text;
+  const auto found = texts.by_target.find(h.bits);
+  if (found != texts.by_target.end())
+    for (const auto id : found->second)
+      if (const auto &entry = texts.rows[id]; entry.kind == catalog::AuthoredTextKind::Detail)
+        result.elaborated.push_back({{"id", entry.id},
+                                     {"elaborated", true},
+                                     {"text", entry.text},
+                                     {"author", "p:" + std::to_string(entry.author)},
+                                     {"created_s", entry.created_s}});
   return result;
 }
 } // namespace amber::net::view_detail

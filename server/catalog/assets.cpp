@@ -11,6 +11,7 @@ TextId append_authored_text(AuthoredTexts &texts, Handle target, PlayerId author
                             AuthoredTextKind kind, std::string text) {
   const auto id = static_cast<TextId>(texts.rows.size());
   texts.rows.push_back({id, target, author, created_s, kind, std::move(text)});
+  texts.by_target[target.bits].push_back(id);
   return id;
 }
 namespace {

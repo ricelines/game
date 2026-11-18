@@ -354,7 +354,6 @@ def test_gateway_cache_tracks_descriptions_across_motion_visibility_and_reconnec
             "far": [],
             "body_actions": ["move_to(point: vector)"],
             "player_actions": [],
-            "action_spaces": [{"target": "land", "description": "Land and its tax"}],
         }
         first = session.compact_observation(deepcopy(observation))
         assert first["things"][0]["says"]["name"] == "Cup"
@@ -362,7 +361,6 @@ def test_gateway_cache_tracks_descriptions_across_motion_visibility_and_reconnec
         moved = session.compact_observation(deepcopy(observation))
         assert moved["things"] == [{"h": "o:2.1", "dist_m": 3, "bearing": 90}]
         assert "body_actions" not in moved and "player_actions" not in moved
-        assert "action_spaces" not in moved
         away = deepcopy(observation)
         away["things"] = []
         session.compact_observation(away)
@@ -380,7 +378,6 @@ def test_gateway_cache_tracks_descriptions_across_motion_visibility_and_reconnec
         fresh = session.compact_observation(deepcopy(observation))
         assert fresh["things"][0]["says"]["name"] == "Renamed cup"
         assert "body_actions" in fresh and "player_actions" in fresh
-        assert fresh["action_spaces"] == observation["action_spaces"]
         session._welcomed.cancel()
 
     asyncio.run(run())
