@@ -1,6 +1,8 @@
 #include "catalog/catalog.hpp"
 #include "step.hpp"
 #include <algorithm>
+#include <array>
+#include <charconv>
 
 namespace amber::step {
 namespace {
@@ -10,8 +12,48 @@ Handle handle(const nlohmann::json &value, Handle body) {
     return body;
   const auto object = parse_handle(text);
   if (!object)
-    throw std::invalid_argument("expected a complete object handle");
+    throw std::invalid_argument("expected self or an object handle (o:SLOT.GENERATION)");
   return *object;
+}
+// A non-object handle given as the target fills the action's input of that
+// kind, so a player names what they act on the same way for plots as for objects.
+struct TargetKind {
+  std::string_view prefix, input, noun;
+};
+constexpr std::array<TargetKind, 4> target_kinds{{{"plot:", "plot", "a plot"},
+                                                  {"offer:", "offer", "an offer"},
+                                                  {"trade:", "trade", "a trade"},
+                                                  {"g:", "grant", "a grant"}}};
+bool fill_target(const std::string &text, const react::Term &action,
+                 const react::NativeActions &native, nlohmann::json &arguments) {
+  const auto kind = std::ranges::find_if(
+      target_kinds, [&](const TargetKind &k) { return text.starts_with(k.prefix); });
+  if (kind == target_kinds.end())
+    return false;
+  const std::string input(kind->input);
+  std::optional<bool> integer;
+  if (const auto declared = native.rows.find(action.id); declared != native.rows.end()) {
+    const auto &schema = declared->second.inputs_schema;
+    if (schema.contains("properties") && schema.at("properties").contains(input))
+      integer = schema.at("properties").at(input).value("type", "") == "integer";
+  } else if (const auto found = std::ranges::find(action.inputs, input, &react::Input::name);
+             found != action.inputs.end())
+    integer = found->type == react::InputType::Integer;
+  if (!integer)
+    throw std::invalid_argument(action.name + " does not act on " + std::string(kind->noun));
+  if (arguments.contains(input))
+    throw std::invalid_argument("give the " + input + " once, as the target");
+  if (!*integer) {
+    arguments[input] = text;
+    return true;
+  }
+  std::uint64_t id = 0;
+  const auto *first = text.data() + kind->prefix.size(), *last = text.data() + text.size();
+  const auto parsed = std::from_chars(first, last, id);
+  if (parsed.ec != std::errc{} || parsed.ptr != last || first == last)
+    throw std::invalid_argument(std::string(kind->prefix) + "N needs a whole number");
+  arguments[input] = id;
+  return true;
 }
 EventAtom atom(const react::Input &input, const nlohmann::json &value, Handle body) {
   if (value.is_null())
@@ -82,8 +124,19 @@ std::variant<NativeCall, InputReply> parse_action_input(const Input &input,
     if (registered == terms.by_name.end())
       throw std::invalid_argument("unknown registered action: " + name);
     call.request.action = registered->second;
-    if (input.fields.contains("target"))
-      call.request.target = handle(input.fields.at("target"), input.body);
+    if (input.fields.contains("target")) {
+      const auto &target = input.fields.at("target");
+      if (!target.is_string() ||
+          !fill_target(target.get<std::string>(), terms.rows[call.request.action], native,
+                       call.arguments)) {
+        if (target.is_string() && target.get<std::string>() != "self" &&
+            !parse_handle(target.get<std::string>()))
+          throw std::invalid_argument(
+              "a target is self, an object (o:SLOT.GENERATION), or a plot, offer, trade or "
+              "grant handle (plot:N, offer:N, trade:N, g:N)");
+        call.request.target = handle(target, input.body);
+      }
+    }
     if (!native.rows.contains(call.request.action))
       call.request.args =
           decode_arguments(terms.rows[call.request.action], call.arguments, input.body);

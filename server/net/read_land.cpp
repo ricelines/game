@@ -133,9 +133,9 @@ Json inspect_land(const catalog::State &catalog, const react::State &react_state
     const auto &b = plot.bounds;
     result["center"] = {(b[0] + b[2]) / 2, (b[1] + b[3]) / 2, 0};
     if (offer && plot.owner != call.principal.player)
-      result["accept"] = {
-          {"action", "engine.accept"},
-          {"args", {{"offer", "offer:" + std::to_string(offer->id)}, {"max_price", offer->price}}}};
+      result["accept"] = {{"action", "engine.accept"},
+                          {"target", "offer:" + std::to_string(offer->id)},
+                          {"args", {{"max_price", offer->price}}}};
     return result;
   };
   Json land = Json::array();

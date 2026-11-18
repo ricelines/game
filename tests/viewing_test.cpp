@@ -112,7 +112,8 @@ void land_browse_and_actions() {
               page["land"][0]["for_sale"]["price"] == 19,
           "sale browsing includes remote visible offers, excluding private and expired offers");
   require(page["land"][0]["accept"] == Json{{"action", "engine.accept"},
-                                            {"args", {{"offer", "offer:1"}, {"max_price", 19}}}},
+                                            {"target", "offer:1"},
+                                            {"args", {{"max_price", 19}}}},
           "a buyable row names the exact acceptance call");
   call.request.fields = {{"target", "land"}};
   require(inspect().contains("error"), "plots in sight need a live body");
@@ -151,13 +152,14 @@ void land_browse_and_actions() {
           "remote plot inspection retains full facts and contextual action discovery");
   call.request.fields["name"] = "engine.accept";
   auto action = actions().at("action");
-  require(action["example"]["args"]["offer"] == "offer:1" &&
-              action["example"]["args"]["max_price"] == 19 && !action["example"].contains("target"),
-          "plot acceptance example carries the current offer and asking price");
+  require(action["example"]["target"] == "offer:1" &&
+              action["example"]["args"]["max_price"] == 19 &&
+              !action["example"]["args"].contains("offer"),
+          "plot acceptance example targets the current offer at its asking price");
   call.request.fields["name"] = "base.land_quote";
   action = actions().at("action");
-  require(action["example"]["args"]["plot"] == 3 && !action["example"].contains("target"),
-          "world land action example carries the plot argument without an object target");
+  require(action["example"]["target"] == "plot:3" && !action["example"]["args"].contains("plot"),
+          "world land action example targets the plot");
   call.request.fields["name"] = "engine.grant";
   action = actions().at("action");
   require(action["example"]["args"]["scope"] == Json{{"plot", 3}} &&

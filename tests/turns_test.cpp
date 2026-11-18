@@ -366,6 +366,32 @@ void chosen_actions_and_typed_inputs() {
                 records[0]["changed"] == false && records[0]["response"] == reply,
             "typed decoding publishes one chosen denial with exact raw diagnostics and signature");
   }
+  {
+    // A plot target fills the action's plot input; an action without one says so.
+    input.fields = {{"action", "novel.touch"}, {"target", "plot:3"}, {"args", {{"amount", 3}}}};
+    const auto refused = step::parse_action_input(input, f.terms, native, journal, 12, 20);
+    require(std::holds_alternative<step::InputReply>(refused) &&
+                std::get<step::InputReply>(refused).fields["problem"] ==
+                    "novel.touch does not act on a plot",
+            "a plot target on an action without a plot input names the mismatch");
+    journal.take();
+    auto &term = f.terms.rows[7];
+    const auto saved = term.inputs;
+    term.inputs.push_back({"plot", react::InputType::Integer, 0, true});
+    const auto filled = step::parse_action_input(input, f.terms, native, journal, 12, 20);
+    require(std::holds_alternative<step::NativeCall>(filled) &&
+                std::get<step::NativeCall>(filled).arguments["plot"] == 3 &&
+                !std::get<step::NativeCall>(filled).request.target,
+            "a plot target fills the plot input rather than the object target");
+    input.fields["args"]["plot"] = 3;
+    const auto twice = step::parse_action_input(input, f.terms, native, journal, 12, 20);
+    require(std::holds_alternative<step::InputReply>(twice) &&
+                std::get<step::InputReply>(twice).fields["problem"] ==
+                    "give the plot once, as the target",
+            "a plot given both as target and argument is refused");
+    journal.take();
+    term.inputs = saved;
+  }
   input.fields = {
       {"action", "novel.touch"}, {"target", to_string(f.a)}, {"args", nlohmann::json::object()}};
   const auto parsed = step::parse_action_input(input, f.terms, native, journal, 12, 20);

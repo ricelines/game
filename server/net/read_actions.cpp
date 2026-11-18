@@ -102,6 +102,16 @@ Json action_record(const catalog::State &catalog_state, const react::State &reac
   if (!target && declaration != native.rows.end() &&
       declaration->second.operation == react::NativeOperation(react::ExchangeAction::ReturnGoods))
     result["example"]["target"] = "o:SLOT.GENERATION";
+  // The thing acted on is the target, whether an object or a plot, offer, trade or grant.
+  auto &example_args = result["example"]["args"];
+  for (const auto &[input, prefix] : {std::pair{"plot", "plot:"}, std::pair{"offer", "offer:"},
+                                      std::pair{"trade", "trade:"}, std::pair{"grant", "g:"}})
+    if (!result["example"].contains("target") && example_args.contains(input)) {
+      const auto &value = example_args.at(input);
+      result["example"]["target"] =
+          value.is_number() ? Json(prefix + std::to_string(value.get<std::uint64_t>())) : value;
+      example_args.erase(input);
+    }
   return result;
 }
 bool available(const amber::catalog::State &catalog_state, const amber::react::State &react_state,

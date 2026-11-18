@@ -67,8 +67,10 @@ TOOLS = [
     _tool(
         "do",
         (
-            "Request an action through your player/body. The world checks rights and reports "
-            "applied, started, no effect or denial."
+            "Request an action through your player/body. The target is what you act on: self, "
+            "an object (o:SLOT.GENERATION), or a plot, offer, trade or grant (plot:N, offer:N, "
+            "trade:N, g:N). The world checks rights and reports applied, started, no effect or "
+            "denial."
         ),
         {"action": {"type": "string"}, "target": {"type": "string"}, "args": {"type": "object"}},
         ["action"],
