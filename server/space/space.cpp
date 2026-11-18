@@ -114,10 +114,10 @@ void remove_volumes(Space::Native &n, Handle owner) {
   }
 }
 const Volume *volume_of(const Space::Native &n, JPH::BodyID id) {
-  const auto owner = n.handles.find(id.GetIndexAndSequenceNumber());
-  if (owner == n.handles.end())
+  const auto owner = n.handles.find(id);
+  if (!owner)
     return nullptr;
-  const auto found = n.volumes.find(owner->second.bits);
+  const auto found = n.volumes.find(owner.bits);
   if (found == n.volumes.end())
     return nullptr;
   const auto volume = std::ranges::find(found->second, id, &Volume::body);
@@ -181,7 +181,7 @@ JPH::BodyID create_rigid(Space::Native &n, const Mirror &body, Motion motion) {
 void destroy_rigid(Space::Native &n, JPH::BodyID id) {
   if (id.IsInvalid())
     return;
-  n.handles.erase(id.GetIndexAndSequenceNumber());
+  n.handles.erase(id);
   n.physics.GetBodyInterface().RemoveBody(id);
   n.physics.GetBodyInterface().DestroyBody(id);
 }
@@ -233,7 +233,7 @@ void extract_native(Space::Native &n, Handle object) {
     if (it->second.agent >= 0)
       n.crowd->removeAgent(it->second.agent);
     if (it->second.character) {
-      n.handles.erase(it->second.body.GetIndexAndSequenceNumber());
+      n.handles.erase(it->second.body);
       it->second.character.reset();
     } else
       destroy_rigid(n, it->second.body);
@@ -271,15 +271,14 @@ public:
   BodyFilter(const Space::Native &state, QueryFilter f, bool visible = false)
       : n(state), filter(f), visible_geometry(visible) {}
   bool ShouldCollide(const JPH::BodyID &id) const override {
-    auto found = n.handles.find(id.GetIndexAndSequenceNumber());
-    if (found != n.handles.end() && visible_geometry) {
-      auto body = n.bodies.find(found->second.bits);
+    auto found = n.handles.find(id);
+    if (found && visible_geometry) {
+      auto body = n.bodies.find(found.bits);
       if (body != n.bodies.end() && !body->second.compound_parts.empty() && body->second.body == id)
         return false;
     }
-    return found == n.handles.end() ||
-           (found->second != filter.ignore_a && found->second != filter.ignore_b &&
-            std::ranges::find(filter.ignore, found->second) == filter.ignore.end());
+    return !found || (found != filter.ignore_a && found != filter.ignore_b &&
+                      std::ranges::find(filter.ignore, found) == filter.ignore.end());
   }
 };
 class Rays final : public JPH::CastRayCollector {
@@ -300,8 +299,8 @@ std::vector<JPH::RayCastResult> ray_hits(const Space &space, Vec3 from, Vec3 to,
   Rays collector(filter.deadline);
   ObjectFilter objects(filter.include_sensors);
   BodyFilter bodies(n, filter, true);
-  n.physics.GetNarrowPhaseQuery().CastRay({jv(from), jv(to - from)}, JPH::RayCastSettings{},
-                                          collector, {}, objects, bodies);
+  n.physics.GetNarrowPhaseQueryNoLock().CastRay({jv(from), jv(to - from)}, JPH::RayCastSettings{},
+                                                collector, {}, objects, bodies);
   std::sort(collector.hits.begin(), collector.hits.end(),
             [](auto a, auto b) { return a.mFraction < b.mFraction; });
   return std::move(collector.hits);
@@ -325,16 +324,16 @@ public:
       ForceEarlyOut();
       return;
     }
-    const auto owner = n.handles.find(hit.mBodyID.GetIndexAndSequenceNumber());
-    if (owner == n.handles.end() || !identity.valid(owner->second))
+    const auto owner = n.handles.find(hit.mBodyID);
+    if (!owner || !identity.valid(owner))
       return;
-    const auto body = n.bodies.find(owner->second.bits);
+    const auto body = n.bodies.find(owner.bits);
     if (body == n.bodies.end())
       return;
     const auto transmission = body->second.own_geometry
                                   ? body->second.own_geometry->spec.surface.transmission
                                   : body->second.spec.surface.transmission;
-    hits.push_back({owner->second, hit.mFraction, transmission});
+    hits.push_back({owner, hit.mFraction, transmission});
     // Keep nearer glass and the blocker itself, but do not visit geometry behind it.
     if (transmission == 0 && minimum > 0 && hit.mFraction < GetEarlyOutFraction())
       UpdateEarlyOutFraction(hit.mFraction);
@@ -399,7 +398,7 @@ std::vector<Handle> overlapping_zones(Space::Native &n, IdentityRead identity, c
           .PreTranslated(shape->GetCenterOfMass());
   const auto box = shape->GetWorldSpaceBounds(transform, JPH::Vec3::sReplicate(1));
   JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> candidates;
-  n.physics.GetBroadPhaseQuery().CollideAABox(box, candidates, {}, sensors);
+  n.physics.GetBroadPhaseQuery().CollideAABox(box, candidates, sensor_tree, sensors);
   std::vector<Handle> zones;
   for (const auto id : candidates.mHits) {
     const auto *volume = volume_of(n, id);
@@ -513,8 +512,8 @@ void membership(Space &space, IdentityRead identity, ParentWrite parents,
           bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer == 2; }
         } sensors;
         JPH::AllHitCollisionCollector<JPH::RayCastBodyCollector> crossed;
-        n.physics.GetBroadPhaseQuery().CastRay({jv(center), jv(velocity * duration)}, crossed, {},
-                                               sensors);
+        n.physics.GetBroadPhaseQuery().CastRay({jv(center), jv(velocity * duration)}, crossed,
+                                               sensor_tree, sensors);
         for (const auto &candidate : crossed.mHits) {
           const auto *found = volume_of(n, candidate.mBodyID);
           if (!found || found->spec.kind != VolumeKind::Container)
@@ -776,10 +775,10 @@ void Space::Native::wake(Bounds region) {
   physics.GetBroadPhaseQuery().CollideAABox({jv(region.min - margin), jv(region.max + margin)},
                                             candidates);
   for (auto id : candidates.mHits) {
-    auto owner = handles.find(id.GetIndexAndSequenceNumber());
-    if (owner == handles.end())
+    auto owner = handles.find(id);
+    if (!owner)
       continue;
-    auto found = bodies.find(owner->second.bits);
+    auto found = bodies.find(owner.bits);
     if (found == bodies.end())
       continue;
     auto &body = found->second;
@@ -994,7 +993,7 @@ OperationResult add(Space &space, IdentityRead identity, TransformRead transform
     if (body.body.IsInvalid())
       return {Status::UnsupportedMotion, {}};
   }
-  n.handles[body.body.GetIndexAndSequenceNumber()] = spec.object;
+  n.handles.set(body.body, spec.object);
   if (body.character)
     n.character_handles.insert(spec.object.bits);
   auto [it, inserted] = n.bodies.emplace(spec.object.bits, std::move(body));
@@ -1038,7 +1037,7 @@ OperationResult update_motion(Space::Native &n, Mirror &body, Motion motion) {
   body.body = id;
   body.spec.motion = motion;
   body.kinematic_start.reset();
-  n.handles[id.GetIndexAndSequenceNumber()] = body.spec.object;
+  n.handles.set(id, body.spec.object);
   return {Status::Ok, {}};
 }
 OperationResult set_surface(Space &space, IdentityRead identity, Handle object, Surface surface) {
@@ -1275,7 +1274,7 @@ OperationResult add_volume(Space &space, IdentityRead identity, TransformRead tr
   auto body = n.physics.GetBodyInterface().CreateAndAddBody(settings, JPH::EActivation::Activate);
   if (body.IsInvalid())
     return {Status::UnsupportedMotion, {}};
-  n.handles[body.GetIndexAndSequenceNumber()] = spec.owner;
+  n.handles.set(body, spec.owner);
   n.volumes[spec.owner.bits].push_back({spec, pose, body});
   ++n.volume_revision;
   const auto bounds = shape_bounds(n.geometries[spec.geometry]->mesh, pose);
@@ -1298,7 +1297,7 @@ void volumes_at(const Space &space, IdentityRead identity, Vec3 point, VolumeKin
     bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer == 2; }
   } sensors;
   JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> candidates;
-  n.physics.GetBroadPhaseQuery().CollidePoint(jv(point), candidates, {}, sensors);
+  n.physics.GetBroadPhaseQuery().CollidePoint(jv(point), candidates, sensor_tree, sensors);
   for (auto id : candidates.mHits) {
     const auto *volume = volume_of(n, id);
     if (volume && volume->spec.kind == kind && identity.valid(volume->spec.owner) &&
@@ -1359,9 +1358,9 @@ std::optional<Hit> raycast(const Space &space, IdentityRead identity, Vec3 from,
   for (const auto &hit : ray_hits(space, from, to, filter)) {
     if (filter.deadline.passed())
       break;
-    const auto owner = n.handles.find(hit.mBodyID.GetIndexAndSequenceNumber());
-    if (owner != n.handles.end() && identity.valid(owner->second))
-      return Hit{owner->second, hit.mFraction, from + (to - from) * hit.mFraction};
+    const auto owner = n.handles.find(hit.mBodyID);
+    if (owner && identity.valid(owner))
+      return Hit{owner, hit.mFraction, from + (to - from) * hit.mFraction};
   }
   return {};
 }
@@ -1371,16 +1370,16 @@ Visibility visibility(const Space &space, IdentityRead identity, Vec3 from, Vec3
   SightRays collector(n, identity, filter.deadline, minimum);
   ObjectFilter objects(filter.include_sensors);
   BodyFilter bodies(n, filter, true);
-  n.physics.GetNarrowPhaseQuery().CastRay({jv(from), jv(to - from)}, JPH::RayCastSettings{},
-                                          collector, {}, objects, bodies);
+  n.physics.GetNarrowPhaseQueryNoLock().CastRay({jv(from), jv(to - from)}, JPH::RayCastSettings{},
+                                                collector, {}, objects, bodies);
   std::sort(collector.hits.begin(), collector.hits.end(),
             [](const auto &a, const auto &b) { return a.fraction < b.fraction; });
   Visibility result{true, 1, {}};
-  std::set<std::uint64_t> seen;
   for (const auto &hit : collector.hits) {
     if (filter.deadline.passed())
       break;
-    if (seen.insert(hit.object.bits).second) {
+    // A ray crosses few objects, so a scan of those already counted is cheapest.
+    if (std::ranges::find(result.through, hit.object) == result.through.end()) {
       result.transmission *= hit.transmission;
       result.through.push_back(hit.object);
       if (result.transmission < minimum) {
@@ -1410,32 +1409,25 @@ void near(const Space &space, IdentityRead identity, Vec3 point, float radius, Q
   } candidates(filter.deadline);
   ObjectFilter objects(filter.include_sensors);
   n.physics.GetBroadPhaseQuery().CollideSphere(jv(point), radius, candidates, {}, objects);
-  std::unordered_set<std::uint64_t> seen;
-  seen.reserve(candidates.bodies.size());
   for (std::size_t index = 0; index < candidates.bodies.size(); ++index) {
     const auto id = candidates.bodies[index];
     if (index % 64 == 0 && filter.deadline.passed())
       break;
-    auto owner = n.handles.find(id.GetIndexAndSequenceNumber());
-    if (owner == n.handles.end())
-      continue;
-    Handle h = owner->second;
-    if (!identity.valid(h) || h == filter.ignore_a || h == filter.ignore_b ||
+    const auto h = n.handles.find(id);
+    if (!h || !identity.valid(h) || h == filter.ignore_a || h == filter.ignore_b ||
         std::ranges::find(filter.ignore, h) != filter.ignore.end())
       continue;
+    // An object with several native bodies is measured once, by its own body.
     auto found = n.bodies.find(h.bits);
-    if (found == n.bodies.end() || !seen.insert(h.bits).second)
+    if (found == n.bodies.end() || found->second.body != id)
       continue;
-    const auto &body = found->second;
-    auto b = current_bounds(n, body);
+    auto b = current_bounds(n, found->second);
     Vec3 p{std::clamp(point.x, b.min.x, b.max.x), std::clamp(point.y, b.min.y, b.max.y),
            std::clamp(point.z, b.min.z, b.max.z)};
     auto d = (p - point).length();
     if (d <= radius)
       out.push_back({h, d, b});
   }
-  std::sort(out.begin(), out.end(),
-            [](const auto &a, const auto &b) { return a.distance_m < b.distance_m; });
 }
 double illuminance(const Space &space, IdentityRead identity, Handle receiver, Vec3 point,
                    double ambient, std::span<const LightSample> lights) {
@@ -1569,13 +1561,13 @@ OperationResult detach(amber::ObjectState &objects_state, amber::space::State &s
   BodyFilter bodies(n, {release.subject, attachment->second.parent, false});
   auto matrix = JPH::RMat44::sRotationTranslation(jq(body->pose.rotation), jv(body->pose.position))
                     .PreTranslated(shape->GetCenterOfMass());
-  n.physics.GetNarrowPhaseQuery().CollideShape(shape, JPH::Vec3::sReplicate(1), matrix,
-                                               JPH::CollideShapeSettings{}, JPH::RVec3::sZero(),
-                                               collector, {}, objects, bodies);
+  n.physics.GetNarrowPhaseQueryNoLock().CollideShape(
+      shape, JPH::Vec3::sReplicate(1), matrix, JPH::CollideShapeSettings{}, JPH::RVec3::sZero(),
+      collector, {}, objects, bodies);
   for (const auto &hit : collector.mHits)
     if (hit.mPenetrationDepth > n.settings.contact_slop_m) {
-      auto owner = n.handles.find(hit.mBodyID2.GetIndexAndSequenceNumber());
-      return {Status::Obstructed, owner == n.handles.end() ? Handle{} : owner->second};
+      auto owner = n.handles.find(hit.mBodyID2);
+      return {Status::Obstructed, owner};
     }
   const auto parent = attachment->second.parent;
   auto mode = body->character ? Motion::Character : release.motion;
@@ -1647,14 +1639,13 @@ std::optional<Hit> sweep(const Space &space, IdentityRead identity, Handle objec
   JPH::ShapeCastSettings settings;
   // Rounded casts give grazing contacts, including terrain, a stable surface normal.
   settings.mUseShrunkenShapeAndConvexRadius = true;
-  n.physics.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector, {},
-                                            objects, bodies);
+  n.physics.GetNarrowPhaseQueryNoLock().CastShape(cast, settings, JPH::RVec3::sZero(), collector,
+                                                  {}, objects, bodies);
   if (!collector.closest)
     return {};
   auto hit = *collector.closest;
-  auto owner = n.handles.find(hit.mBodyID2.GetIndexAndSequenceNumber());
-  return Hit{owner == n.handles.end() ? Handle{} : owner->second, hit.mFraction,
-             av(hit.mContactPointOn2)};
+  auto owner = n.handles.find(hit.mBodyID2);
+  return Hit{owner, hit.mFraction, av(hit.mContactPointOn2)};
 }
 SweepMove translate(Space &space, IdentityRead identity, TransformWrite transforms, Handle object,
                     Vec3 delta, float seconds) {
@@ -1706,10 +1697,10 @@ class CharacterBroadPhase final : public JPH::BroadPhaseLayerFilter {
 bool static_ground(const Space::Native &n, JPH::BodyID ground) {
   if (ground.IsInvalid())
     return true;
-  const auto owner = n.handles.find(ground.GetIndexAndSequenceNumber());
-  if (owner == n.handles.end())
+  const auto owner = n.handles.find(ground);
+  if (!owner)
     return true;
-  const auto body = n.bodies.find(owner->second.bits);
+  const auto body = n.bodies.find(owner.bits);
   return body == n.bodies.end() || body->second.spec.motion == Motion::Static;
 }
 } // namespace
@@ -1729,9 +1720,9 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
     const auto count = n.physics.GetNumActiveBodies(JPH::EBodyType::RigidBody);
     const auto *ids = n.physics.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
     for (std::uint32_t i = 0; i < count; ++i) {
-      auto found = n.handles.find(ids[i].GetIndexAndSequenceNumber());
-      if (found != n.handles.end())
-        touched.insert(found->second.bits);
+      auto found = n.handles.find(ids[i]);
+      if (found)
+        touched.insert(found.bits);
     }
   };
   // Include bodies active before Update too: the final falling frame may put a body to sleep.
@@ -2003,9 +1994,9 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
       Handle support;
       if (body.character) {
         auto id = body.character->GetGroundBodyID();
-        auto found = n.handles.find(id.GetIndexAndSequenceNumber());
-        if (body.character->IsSupported() && found != n.handles.end())
-          support = found->second;
+        auto found = n.handles.find(id);
+        if (body.character->IsSupported() && found)
+          support = found;
       } else if (body.spec.motion != Motion::Static) {
         for (const auto &[pair, contact] : n.listener.pairs) {
           (void)pair;

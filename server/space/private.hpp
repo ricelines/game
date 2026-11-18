@@ -61,6 +61,28 @@ struct Geometry {
   std::vector<int> indices;
   Bounds bounds;
 };
+// The object that owns each native body, by Jolt body index; a stale or
+// unused index owns nothing.
+class BodyOwners {
+  std::vector<std::pair<std::uint32_t, Handle>> rows;
+
+public:
+  Handle find(JPH::BodyID id) const {
+    const auto index = id.GetIndex();
+    return index < rows.size() && rows[index].first == id.GetIndexAndSequenceNumber()
+               ? rows[index].second
+               : Handle{};
+  }
+  void set(JPH::BodyID id, Handle owner) {
+    if (id.GetIndex() >= rows.size())
+      rows.resize(id.GetIndex() + 1);
+    rows[id.GetIndex()] = {id.GetIndexAndSequenceNumber(), owner};
+  }
+  void erase(JPH::BodyID id) {
+    if (find(id))
+      rows[id.GetIndex()] = {};
+  }
+};
 struct Mirror {
   struct MembershipPrediction {
     Step sampled = 0, due = 0;
@@ -123,6 +145,8 @@ public:
     return JPH::BroadPhaseLayer(layer == 0 ? 0 : layer == 3 ? 2 : 1);
   }
 };
+// Sensors (layer 2) live in tree 1, so a sensor query searches only that tree.
+inline const JPH::SpecifiedBroadPhaseLayerFilter sensor_tree{JPH::BroadPhaseLayer(1)};
 class BroadFilter final : public JPH::ObjectVsBroadPhaseLayerFilter {
 public:
   bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer broad) const override {
@@ -172,7 +196,7 @@ struct Space::Native {
   std::vector<Bounds> dirty_bounds;
   std::vector<Contact> contacts;
   std::vector<RelationChange> zone_changes;
-  std::unordered_map<std::uint32_t, Handle> handles;
+  BodyOwners handles;
   struct Listener final : JPH::ContactListener {
     Native &state;
     std::map<JPH::SubShapeIDPair, CachedContact> pairs;

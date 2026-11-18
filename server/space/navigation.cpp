@@ -330,8 +330,8 @@ NavigationInstall install_ready_navigation(Space &space) {
     n.physics.GetBroadPhaseQuery().CollideAABox({jv(region.min), jv(region.max)}, candidates);
     std::set<std::uint64_t> copied;
     for (auto id : candidates.mHits) {
-      auto owner = n.handles.find(id.GetIndexAndSequenceNumber());
-      if (owner == n.handles.end()) {
+      auto owner = n.handles.find(id);
+      if (!owner) {
         JPH::BodyLockRead lock(n.physics.GetBodyLockInterface(), id);
         if (lock.Succeeded() && lock.GetBody().GetUserData() == 0 && n.terrain_geometry) {
           const auto center = av(lock.GetBody().GetPosition());
@@ -343,9 +343,9 @@ NavigationInstall install_ready_navigation(Space &space) {
         }
         continue;
       }
-      if (!copied.insert(owner->second.bits).second)
+      if (!copied.insert(owner.bits).second)
         continue;
-      auto found = n.bodies.find(owner->second.bits);
+      auto found = n.bodies.find(owner.bits);
       if (found == n.bodies.end())
         continue;
       const auto &body = found->second;

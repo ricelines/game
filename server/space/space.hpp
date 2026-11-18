@@ -190,6 +190,7 @@ struct Nearby {
 std::optional<Hit> raycast(const Space &, IdentityRead, Vec3, Vec3, QueryFilter);
 Visibility visibility(const Space &, IdentityRead, Vec3, Vec3, QueryFilter,
                       float minimum_transmission);
+// Objects whose bounds come within radius_m of the point, in no particular order.
 void near(const Space &, IdentityRead, Vec3, float radius_m, QueryFilter, std::vector<Nearby> &);
 std::optional<Bounds> bounds(const State &, IdentityRead, Handle);
 struct LightSample {

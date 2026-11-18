@@ -17,6 +17,8 @@ RunDeadline RunDeadline::after(double milliseconds) {
   return {std::chrono::steady_clock::now() + budget, cpu_end};
 }
 bool RunDeadline::passed() {
+  if (wall == std::chrono::steady_clock::time_point::max())
+    return false; // Unbounded: no clock read.
   const auto now = std::chrono::steady_clock::now();
   if (now < wall)
     return false;

@@ -222,10 +222,13 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
     return found != motion.end() && found->object == object ? found->velocity.length() : 0.f;
   };
   const auto &attached = space_state.physical_relations.attached_to;
+  // An angular size of 2 atan(extent / 2 distance) degrees, compared without the atan.
+  const auto large_ratio =
+      2 * std::tan(settings.far_angular_degrees * std::numbers::pi_v<float> / 360);
   std::vector<Candidate> candidates;
   candidates.reserve(nearby.size());
+  // near() lists each body once, so only roots of assemblies can repeat.
   std::unordered_set<std::uint64_t> visited;
-  visited.reserve(nearby.size());
   for (const auto &row : nearby) {
     // A lone body (no declared parent part, nothing attached to it) is its own
     // root, and its bounds are the box near() already measured.
@@ -233,7 +236,7 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
     const auto *children = attached.in.get(row.object.slot());
     const bool lone = (!parents || parents->empty()) && (!children || children->empty());
     const auto object = lone ? row.object : logical_root(world, identity, parts, row.object);
-    if (object == observer.body || !visited.insert(object.bits).second)
+    if (object == observer.body || (!lone && !visited.insert(object.bits).second))
       continue;
     const auto bounds =
         lone ? row.world_bounds
@@ -243,9 +246,7 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
     const auto angular = std::max({size.x, size.y, size.z}) / std::max(dist, .001f);
     // Far, small, still and unlit things are never salient (S5.3): drop them
     // before sorting rather than after.
-    if (dist > settings.sight_m && object != held &&
-        2 * std::atan(angular / 2) * 180 / std::numbers::pi_v<float> <
-            settings.far_angular_degrees &&
+    if (dist > settings.sight_m && object != held && angular < large_ratio &&
         speed(object) < settings.moving_m_s && !lights.rows.contains(object.bits))
       continue;
     candidates.push_back({row, object, bounds, dist, angular});
@@ -274,8 +275,7 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
     if ((near && out.things.size() >= limit) || (!near && out.far.size() >= settings.far_max))
       continue;
     auto size = b.max - b.min;
-    bool large = 2 * std::atan(candidate.angular_size / 2) * 180 / std::numbers::pi_v<float> >=
-                 settings.far_angular_degrees;
+    bool large = candidate.angular_size >= large_ratio;
     bool moving = speed(object) >= settings.moving_m_s;
     bool bright = false;
     if (auto it = lights.rows.find(object.bits); it != lights.rows.end()) {

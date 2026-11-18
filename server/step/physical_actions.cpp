@@ -632,6 +632,7 @@ int near_binding(lua_State *L) {
               rows);
   if (i.deadline.passed())
     luaL_error(L, "handler deadline exceeded");
+  std::ranges::sort(rows, {}, &space::Nearby::distance_m);
   lua_createtable(L, 0, 1);
   lua_createtable(L, int(rows.size()), 0);
   int index = 1;

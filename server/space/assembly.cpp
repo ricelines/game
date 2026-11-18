@@ -110,7 +110,7 @@ OperationResult assemble_at(Space &space, IdentityRead identity, Pose root_pose,
     if (aggregate.body.IsInvalid()) {
       return {Status::Capacity, {}};
     }
-    n.handles[aggregate.body.GetIndexAndSequenceNumber()] = root;
+    n.handles.set(aggregate.body, root);
     auto [inserted, _] = n.bodies.emplace(root.bits, std::move(aggregate));
     const auto bounds = n.world_bounds(inserted->second);
     n.changed(root, bounds, bounds, false);
@@ -128,7 +128,7 @@ OperationResult assemble_at(Space &space, IdentityRead identity, Pose root_pose,
          angular = n.physics.GetBodyInterface().GetAngularVelocity(own->second.body);
     query_shape(n, own->second, true);
     combined_body.own_geometry = Mirror::OwnGeometry{previous, own->second.body};
-    n.handles[combined_body.body.GetIndexAndSequenceNumber()] = root;
+    n.handles.set(combined_body.body, root);
     own->second = std::move(combined_body);
     if (previous.motion == combined.motion)
       n.physics.GetBodyInterface().SetLinearAndAngularVelocity(own->second.body, linear, angular);
@@ -195,7 +195,7 @@ void remove_compound_member(Space &space, IdentityRead identity, SpaceFlags flag
     restored.body = create_rigid(n, restored, mode);
     if (restored.body.IsInvalid())
       throw std::runtime_error("preexisting compound capacity unavailable during removal");
-    n.handles[restored.body.GetIndexAndSequenceNumber()] = root;
+    n.handles.set(restored.body, root);
     auto [inserted, _] = n.bodies.emplace(root.bits, std::move(restored));
     const auto bounds = n.world_bounds(inserted->second);
     n.changed(root, bounds, bounds, navigates(inserted->second));
