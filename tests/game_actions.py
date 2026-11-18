@@ -17,7 +17,7 @@ import pathlib
 import time
 
 import zstandard
-from game_config import add_arguments, configuration
+from game_config import add_arguments, configuration, refusals
 from game_elaboration import Evidence, Player, require
 from game_restart_live import Native
 
@@ -175,8 +175,8 @@ async def nested_reinstallation(args, evidence, player, body):
     )
     require(
         reply.get("effect") == "applied"
-        and len(reply.get("script_errors", [])) == 1
-        and "retired" in str(reply["script_errors"][0]),
+        and len(refusals(reply)) == 1
+        and "retired" in refusals(reply)[0],
         "the retired outer invocation resumed normally after uninstall/reinstall",
     )
     history = (await player.request("events", thing=body, detail=True, limit=1000))["events"]
@@ -315,7 +315,7 @@ async def exercise(args, evidence, player_id, key):
             require(
                 result.get("effect") == "applied"
                 and len(result.get("created", [])) == 1
-                and bool(result.get("script_errors")) == (expected_builds == 2)
+                and bool(refusals(result)) == (expected_builds == 2)
                 and current["builds"] == expected_builds
                 and current["tokens"] == 10 - 4 * expected_builds
                 and current["charge"] == current["initial_charge"] - 3 * expected_builds

@@ -229,8 +229,6 @@ ActionOutcome finish_action(ActionRun &run, const Intents &intents, const space:
     }
   } else if (!run.changed)
     reply["reason"] = "no_effect";
-  if (!run.errors.empty())
-    reply["script_errors"] = run.errors;
   if (!run.created.empty()) {
     reply["created"] = nlohmann::json::array();
     for (auto object : run.created) {
@@ -254,6 +252,25 @@ ActionOutcome finish_action(ActionRun &run, const Intents &intents, const space:
         goal && speed && *speed > 0
             ? nlohmann::json((*goal - poses.position[run.call.body.slot()]).length() / *speed)
             : nlohmann::json(nullptr);
+  }
+  if (!run.errors.empty()) {
+    // Luau prefixes its chunk name and line; the player needs only the message.
+    std::vector<std::string> said;
+    for (const auto &error : run.errors) {
+      const auto chunk = error.rfind("[string ", 0) == 0 ? error.find("]:") : std::string::npos;
+      const auto text =
+          chunk == std::string::npos ? std::string::npos : error.find(": ", chunk + 2);
+      said.push_back(text == std::string::npos ? error : error.substr(text + 2));
+    }
+    if (run.changed || !run.created.empty() || reply.value("effect", "") == "started")
+      reply["script_errors"] = said;
+    else {
+      // A handler that failed before changing anything refused the action.
+      std::string why;
+      for (const auto &text : said)
+        why += (why.empty() ? "" : "; ") + text;
+      reply = {{"ok", false}, {"reason", "refused"}, {"why", why}};
+    }
   }
   auto things = nlohmann::json::array();
   for (auto object : run.things)

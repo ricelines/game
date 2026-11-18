@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 import zstandard
+from game_config import refusals
 
 from content.prepare import ROOT, prepare, registry, select, validate_symbols
 
@@ -643,14 +644,14 @@ def test_lease_dispatch_rights_signing_and_eviction(tmp_path, baked_plan, case):
             )
         )["ok"]
         wrong_terms = await tenant.act("base.lease_terms", handle, **terms)
-        assert any("Only the plot owner" in error for error in wrong_terms["script_errors"])
+        assert any("Only the plot owner" in error for error in refusals(wrong_terms))
         set_terms = await owner.act("base.lease_terms", handle, **terms)
         assert set_terms["ok"] and not set_terms.get("script_errors")
         wrong = await owner.act("base.lease_sign", handle)
-        assert any("Only the named tenant" in error for error in wrong["script_errors"])
+        assert any("Only the named tenant" in error for error in refusals(wrong))
         signed = await tenant.act("base.lease_sign", handle)
         if case == "missing_return":
-            assert any("land rights" in error for error in signed["script_errors"])
+            assert any("land rights" in error for error in refusals(signed))
             return
         assert signed["ok"] and not signed.get("script_errors")
         started = (await owner.request("look", limit=1))["step"]
@@ -671,7 +672,7 @@ def test_lease_dispatch_rights_signing_and_eviction(tmp_path, baked_plan, case):
                 again = await owner.act("base.lease_sign", handle)
             else:
                 again = await tenant.act("base.lease_sign", handle)
-            assert any("Only the named tenant" in error for error in again["script_errors"])
+            assert any("Only the named tenant" in error for error in refusals(again))
             if case == "unpaid":
                 inventory = await tenant.act("engine.inventory")
                 assert inventory["inventory"]
@@ -871,7 +872,7 @@ def test_land_full_bill_burns_money_and_preserves_existing_days(tmp_path, baked_
         before = (await owner.act("engine.balance"))["balance"]
         if not limited:
             partial = await owner.act("base.land_pay", plot=lot["plot"], amount=initial["bill"] - 1)
-            assert partial.get("script_errors")
+            assert refusals(partial)
             assert (await land_quote(owner, lot["plot"]))["due"] == initial["due"]
         paid = await owner.act("base.land_pay", plot=lot["plot"], amount=initial["bill"])
         assert paid["ok"] and not paid.get("script_errors")
@@ -883,7 +884,7 @@ def test_land_full_bill_burns_money_and_preserves_existing_days(tmp_path, baked_
             assert after["due"] == pytest.approx(initial["due"] + 30)
             assert (await owner.act("engine.balance"))["balance"] == before - initial["bill"]
             early = await owner.act("base.land_pay", plot=lot["plot"], amount=initial["bill"])
-            assert early.get("script_errors")
+            assert refusals(early)
             assert (await land_quote(owner, lot["plot"]))["due"] == after["due"]
             assert (await owner.act("engine.balance"))["balance"] == before - initial["bill"]
         assert (await owner.act("engine.balance", account="p:0"))["balance"] == 0

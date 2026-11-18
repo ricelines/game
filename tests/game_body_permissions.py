@@ -13,7 +13,7 @@ import hashlib
 import json
 import pathlib
 
-from game_config import add_arguments, configuration, positive_seconds
+from game_config import add_arguments, configuration, positive_seconds, refusals
 from game_elaboration import Evidence, Player, require
 from game_restart_live import Native
 
@@ -161,7 +161,7 @@ async def exercise(args, evidence, player_id, key):
         )
         denied_pour = await player.act("base.pour", receiver["h"], amount=amount)
         require(
-            denied_pour.get("denied") or denied_pour.get("script_errors"),
+            denied_pour.get("denied") or refusals(denied_pour),
             "body transfer survived revoked Move authority",
         )
         require(
@@ -180,7 +180,7 @@ async def exercise(args, evidence, player_id, key):
         )
         denied_relogin = await player.act("base.hold", source["h"])
         require(
-            denied_relogin.get("denied") or denied_relogin.get("script_errors"),
+            denied_relogin.get("denied") or refusals(denied_relogin),
             "relogin silently restored revoked Take",
         )
         preview = await player.act("engine.install", body, script=script)
@@ -224,7 +224,7 @@ async def exercise(args, evidence, player_id, key):
         await player.wait_until_step(due)
         expired = await player.act("base.hold", source["h"])
         require(
-            expired.get("denied") or expired.get("script_errors"),
+            expired.get("denied") or refusals(expired),
             "body grasp survived finite Take expiry",
         )
         remaining = await player.act("engine.list_grants")
@@ -280,7 +280,7 @@ async def run(args):
         checks = await exercise(args, evidence, player_id, key)
         report["checks"] = checks
         expected_errors = sum(
-            len(checks[name].get("script_errors", []))
+            len(refusals(checks[name]))
             for name in ("denied_after_revoke", "denied_after_relogin", "denied_after_expiry")
         )
         state = await active.stop(script_errors=expected_errors)
@@ -307,11 +307,11 @@ async def run(args):
             )
             denied = await player.act("base.hold", checks["source"])
             require(
-                denied.get("denied") or denied.get("script_errors"),
+                denied.get("denied") or refusals(denied),
                 "restore silently restored body Take authority",
             )
             report["restore"] = dict(given=grants["given"], denied=denied)
-        restored_state = await active.stop(script_errors=len(denied.get("script_errors", [])))
+        restored_state = await active.stop(script_errors=len(refusals(denied)))
         report["restored_native_state"] = {
             name: restored_state[name]
             for name in ("step", "script_errors", "timers", "allocations")

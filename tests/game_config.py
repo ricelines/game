@@ -7,6 +7,13 @@ import tomllib
 from pathlib import Path
 
 
+def refusals(reply):
+    """Messages from failed handlers: a refusal (nothing changed) or errors after effects."""
+    if reply.get("reason") == "refused":
+        return [reply["why"]]
+    return list(reply.get("script_errors", []))
+
+
 def positive_seconds(value):
     seconds = float(value)
     if not math.isfinite(seconds) or seconds <= 0:

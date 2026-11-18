@@ -30,6 +30,7 @@ import zstandard
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from game_config import refusals  # noqa: E402
 from game_restart_live import Native  # noqa: E402
 
 from gateway.session import Session  # noqa: E402
@@ -148,7 +149,7 @@ async def request(client, kind, arguments):
     client.reply_errors.update(reply.get("errors", []))
     if reply.get("error"):
         client.reply_errors[str(reply["error"])] += 1
-    client.script_errors.update(reply.get("script_errors", []))
+    client.script_errors.update(refusals(reply))
     if reply.get("ok") is False:
         reason = reply.get("denied", {}).get(
             "why", reply.get("reason", reply.get("error", "unspecified"))
