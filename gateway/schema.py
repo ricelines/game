@@ -30,7 +30,9 @@ TOOLS = [
         "inspect",
         (
             "Read one thing's full measured record, maker's claims, rights and state; or "
-            "self/inventory/grants/plot. Target land lists plots within sight, nearest first; "
+            "self/inventory/grants/plot. Target models lists the models you may place "
+            "(engine.create {model, position}). Target land lists plots within sight, nearest "
+            "first; "
             "for_sale=true searches lots on offer anywhere (sort price, distance or area); "
             "owner (self or p:N) lists that player's lots. Filters: fronts (street, alley, "
             "back way), max_price, min_area. Rows carry center, inspect, and accept when you "

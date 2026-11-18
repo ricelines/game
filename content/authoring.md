@@ -73,15 +73,17 @@ if result.ok then
 end
 ```
 
-The action has finished before the next Lua statement. There is no queued construction request or transaction around the handler. Check `result.ok` before stock/charge bookkeeping. A later error does not undo a completed action or earlier writes. If an action retires this script's state, its suspended handler ends instead of continuing through a deleted row.
+The action has finished before the next Lua statement. There is no queued construction request or transaction around the handler. Check `result.ok` before any bookkeeping. A later error does not undo a completed action or earlier writes. If an action retires this script's state, its suspended handler ends instead of continuing through a deleted row.
 
 Results include `effect='applied'`, `effect='started'`, or `effect='none'` with `no_effect`, `no_handler` or `not_modeled`. Denials contain `need`, `on`, `why`, `fix`. Bad inputs carry a signature and specific problem. An undeclared action is still tried through ordinary Use/reach checks and world-rule dispatch.
+
+The start file's models are a public library anyone may place. A model registered later is private: only its author and its group's members may place or edit it. `inspect('models')` lists the models you may place.
 
 The starting native operations include:
 
 | Action | Inputs and purpose |
 |---|---|
-| `engine.create` | `{model, params?, material?, position, rotation?}`; destination Build. Returns actual `created` handles. |
+| `engine.create` | `{model, params?, material?, position, rotation?}`; destination Build and the right to place the model. Returns actual `created` handles. |
 | `engine.reconfigure` | Target plus `{model, params?, material?}`; Edit and reach. |
 | `engine.destroy` | Target, `{}`; Destroy, including authorized hidden inventory. |
 | `engine.grasp` | Item plus `{local_pose?}`; Take and reach. |

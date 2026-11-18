@@ -494,7 +494,7 @@ place_existing(amber::ObjectState &objects_state, amber::space::State &space_sta
 using Json = nlohmann::json;
 struct AdminDeclarations {
   TermId grant = 0, revoke = 0, list_grants = 0, preset = 0, group_create = 0, group_member = 0,
-         plot_permissions = 0;
+         plot_permissions = 0, model_share = 0;
 };
 AdminDeclarations declare_admin(react::Terms &, react::NativeActions &);
 struct GrantNotice {
@@ -525,6 +525,8 @@ step::NativeCompletion group_member(const perm::Groups &groups, perm::Players &p
                                     const step::NativeCall &call);
 step::NativeCompletion plot_permissions(perm::State &, const perm::LandSettings &,
                                         const step::NativeCall &, TermId plot_changed);
+step::NativeCompletion model_share(catalog::Models &models, const perm::Groups &groups,
+                                   const perm::Players &players, const step::NativeCall &call);
 
 using Json = nlohmann::json;
 struct ElaborationDeclarations {

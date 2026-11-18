@@ -95,10 +95,6 @@ local function body_tick(self)
     self:rate('base.charge', -rest, 0, self:setting('base.charge_capacity'))
 end
 
-local function fabrication_receiver(self)
-    assert(self:get('base.fabricator'), 'This body does not declare fabrication.')
-end
-
 return {
     kind = 'model',
     slots = {'use', 'take', 'move', 'animate', 'camera'},
@@ -118,10 +114,6 @@ return {
         ['base.sit'] = {right='use', reach=true},
         ['base.stand'] = {right='use'},
         ['base.recharge'] = {right='take', reach=true},
-        ['base.make_material'] = {right='use'},
-        ['base.place'] = {right='use'},
-        ['base.dismantle'] = {right='use'},
-        ['base.reconfigure'] = {right='use'},
     },
     on = {
         ['base.start'] = body_tick, ['base.tick'] = body_tick,
@@ -217,7 +209,5 @@ return {
                 to=self.handle,term='base.charge',amount=math.max(0,math.min(free,args.amount or free)),
                 to_max=self:setting('base.charge_capacity')})
         end,
-        ['base.make_material'] = fabrication_receiver, ['base.place'] = fabrication_receiver,
-        ['base.dismantle'] = fabrication_receiver, ['base.reconfigure'] = fabrication_receiver,
     },
 }

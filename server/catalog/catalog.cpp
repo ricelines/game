@@ -288,4 +288,11 @@ void project_definition_measurements(react::AssetMeasurements &measurements, con
       project_measurements(measurements, update.model, variant.after,
                            assets.rows.at(parameters.rows[variant.after].asset), roles);
 }
+bool model_member(const Model &model, PlayerId player, std::span<const GroupId> player_groups) {
+  return player && (model.author == player ||
+                    (model.group && std::ranges::binary_search(player_groups, model.group)));
+}
+bool may_place(const Model &model, PlayerId player, std::span<const GroupId> player_groups) {
+  return model.everyone || model_member(model, player, player_groups);
+}
 } // namespace amber::catalog

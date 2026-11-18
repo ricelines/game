@@ -2,6 +2,7 @@
 #include "settings.hpp"
 #include "step/step.hpp"
 #include "view_private.hpp"
+#include <cmath>
 #include <numbers>
 
 namespace amber::net {
@@ -250,7 +251,39 @@ net::Reply read_inspect(const amber::catalog::State &catalog_state,
                             identifier(name.substr(2)));
     else if (name.starts_with("s:"))
       result = script_record(scripts, identifier(name.substr(2)));
-    else if (name == "inventory") {
+    else if (name == "models") {
+      // The models this player may place, in model order, continued after the cursor.
+      const auto &fields = call.request.fields;
+      const auto cursor = fields.value("cursor", std::uint64_t{});
+      const auto limit = fields.value("limit", settings.perception.things_max);
+      const auto player = call.principal.player;
+      const auto &groups = players.rows.at(player).groups;
+      const auto cm = [](float metres) { return std::round(metres * 100) / 100; };
+      Json rows = Json::array();
+      Json next_cursor = nullptr;
+      std::uint64_t last = 0;
+      for (auto id = cursor + 1; id < models.rows.size(); ++id) {
+        const auto &model = models.rows[id];
+        if (!model.id || !model.part_name.empty() || !catalog::may_place(model, player, groups))
+          continue;
+        if (rows.size() == limit) {
+          next_cursor = last;
+          break;
+        }
+        const auto &asset = assets.rows.at(model.asset);
+        const auto size = asset.maximum - asset.minimum;
+        Json row = {{"model", "m:" + std::to_string(id)},
+                    {"material", values.terms.rows.at(model.material).name},
+                    {"size_m", {cm(size.x), cm(size.y), cm(size.z)}}};
+        if (const auto text = model_text.rows.find(id); text != model_text.rows.end())
+          row["name"] = text->second.name;
+        if (!model.everyone)
+          row["private"] = true;
+        rows.push_back(std::move(row));
+        last = id;
+      }
+      result = {{"models", std::move(rows)}, {"next_cursor", next_cursor}};
+    } else if (name == "inventory") {
       result = {{"inventory", Json::array()}, {"mailbox", Json::array()}};
       const auto &player = players.rows.at(call.principal.player);
       for (const auto h : player.inventory)

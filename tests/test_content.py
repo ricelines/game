@@ -26,24 +26,18 @@ def authored():
 
 def test_every_start_has_closed_references_and_private_connection_modes(authored):
     for mode in ("seeded", "forage"):
-        for stakes in (True, False):
-            plan = select(authored, mode, stakes)
-            validate_symbols(plan)
-            assert plan["newcomer"]["body_model"] == "body"
-            assert len(plan["profiles"]) == 8
-            assert next(p for p in plan["profiles"] if p["id"] == 8)["modes"] == [
-                "watch",
-                "debug",
-            ]
-            assert {s["key"] for s in plan["scripts"]} & {"stakes", "stakes_free"} == {
-                "stakes" if stakes else "stakes_free"
-            }
-            assert all("key" not in p and "key_file" in p for p in plan["profiles"])
-            assert not any(o["model"] == "fish" for o in plan["objects"])
-            assert not any(row["key"] == "fish" for row in plan["scripts"])
-            assert sum(o["model"] == "school" for o in plan["objects"]) == (mode == "seeded")
-            stock = [s for s in plan["script_state"] if s["script"] == "stakes"]
-            assert len(stock) == (6 if mode == "seeded" and stakes else 0)
+        plan = select(authored, mode)
+        validate_symbols(plan)
+        assert plan["newcomer"]["body_model"] == "body"
+        assert len(plan["profiles"]) == 8
+        assert next(p for p in plan["profiles"] if p["id"] == 8)["modes"] == [
+            "watch",
+            "debug",
+        ]
+        assert all("key" not in p and "key_file" in p for p in plan["profiles"])
+        assert not any(o["model"] == "fish" for o in plan["objects"])
+        assert not any(row["key"] == "fish" for row in plan["scripts"])
+        assert sum(o["model"] == "school" for o in plan["objects"]) == (mode == "seeded")
 
 
 def test_registry_preserves_sources_dimensions_and_shared_pairs():
@@ -66,7 +60,7 @@ def test_registry_preserves_sources_dimensions_and_shared_pairs():
 
 
 def test_school_uses_declared_parts_with_one_script(authored):
-    plan = select(authored, "seeded", True)
+    plan = select(authored, "seeded")
     model = next(row for row in plan["models"] if row["key"] == "school")
     assert model["file"] == "models/school.py" and model["script"] == "school"
     assert not any(
@@ -78,100 +72,76 @@ def test_school_uses_declared_parts_with_one_script(authored):
 
 def test_root_owned_and_starting_body_grants_have_real_scopes(authored):
     for mode in ("seeded", "forage"):
-        for stakes in (True, False):
-            plan = select(authored, mode, stakes)
-            validate_symbols(plan)
-            assert plan["groups"] == [
-                {"id": 1, "controller": 0, "name": "architects", "members": [1]}
-            ]
-            assert plan["land"] == {
-                "way_group": 1,
-                "lots": (
-                    [
-                        {"owner": owner, "at": at}
-                        for owner, at in [
-                            (2, [8, 50]),
-                            (2, [24, 50]),
-                            (3, [40, 50]),
-                            (4, [56, 50]),
-                            (5, [-16, 50]),
-                            (6, [-32, 50]),
-                            (7, [-48, 50]),
-                        ]
+        plan = select(authored, mode)
+        validate_symbols(plan)
+        assert plan["groups"] == [{"id": 1, "controller": 0, "name": "architects", "members": [1]}]
+        assert plan["land"] == {
+            "way_group": 1,
+            "lots": (
+                [
+                    {"owner": owner, "at": at}
+                    for owner, at in [
+                        (2, [8, 50]),
+                        (2, [24, 50]),
+                        (3, [40, 50]),
+                        (4, [56, 50]),
+                        (5, [-16, 50]),
+                        (6, [-32, 50]),
+                        (7, [-48, 50]),
                     ]
-                    if mode == "seeded"
-                    else []
-                )
-                + [
-                    {"owner": 0, "at": at, "preset": ["build", "enter", "run_scripts"]}
-                    for at in ([8, 82], [24, 82])
-                ],
-            }
-            sandbox_grants = [
-                row
-                for row in plan["grants"]
-                if row["holder"] == {"script": "sandbox", "on": "world"}
-            ]
-            assert {tuple(row["scope"]["plot_at"]) for row in sandbox_grants} == {(8, 82), (24, 82)}
-            assert all(row["issuer"] == 0 and row["rights"] == ["return"] for row in sandbox_grants)
-            assert not any(
-                "caller" in row or "owned_on_plot" in row["scope"] for row in plan["grants"]
+                ]
+                if mode == "seeded"
+                else []
             )
-            newcomer = plan["newcomer"]["body_installs"]
-            for profile in plan["profiles"]:
-                if "body" not in profile:
-                    continue
-                normalized = json.loads(json.dumps(profile["body_installs"]))
-                for group in normalized:
-                    for choice in group:
-                        scope = choice["scope"]
-                        if "avatar" in scope:
-                            scope["avatar"] = "$body"
-                        if "owned" in scope:
-                            scope["owned"] = "$player"
-                assert normalized == newcomer
-                choices = [choice for group in profile["body_installs"] for choice in group]
-                owner_scope = {"owned": f"p:{profile['id']}"}
-                assert {row["slot"] for row in choices if row["scope"] == owner_scope} == {
-                    "use",
-                    "take",
-                    "move",
-                }
-                assert {
-                    row["slot"] for row in choices if row["scope"] == {"avatar": profile["body"]}
-                } == {"animate", "camera"}
-                assert all(
-                    row["rights"] == [row["slot"]] and row["expires_s"] > 0 for row in choices
-                )
-                build = [
-                    r
-                    for r in plan["grants"]
-                    if isinstance(r["holder"], dict)
-                    and r["holder"]["on"] == profile["body"]
-                    and r["rights"] == ["build"]
-                ]
-                own_plots = [
-                    row["at"] for row in plan["land"]["lots"] if row["owner"] == profile["id"]
-                ]
-                assert len(build) == 2 * len(own_plots)
-                for at in own_plots:
-                    assert {
-                        row["holder"]["script"]
-                        for row in build
-                        if row["issuer"] == profile["id"] and row["scope"] == {"plot_at": at}
-                    } == {"body", "stakes" if stakes else "stakes_free"}
-                owned = [
-                    r
-                    for r in plan["grants"]
-                    if isinstance(r["holder"], dict)
-                    and r["holder"]["on"] == profile["body"]
-                    and r["rights"] == ["edit", "destroy"]
-                ]
-                assert len(owned) == 1 and owned[0]["scope"] == owner_scope
+            + [
+                {"owner": 0, "at": at, "preset": ["build", "enter", "run_scripts"]}
+                for at in ([8, 82], [24, 82])
+            ],
+        }
+        sandbox_grants = [
+            row for row in plan["grants"] if row["holder"] == {"script": "sandbox", "on": "world"}
+        ]
+        assert {tuple(row["scope"]["plot_at"]) for row in sandbox_grants} == {(8, 82), (24, 82)}
+        assert all(row["issuer"] == 0 and row["rights"] == ["return"] for row in sandbox_grants)
+        assert not any("caller" in row or "owned_on_plot" in row["scope"] for row in plan["grants"])
+        newcomer = plan["newcomer"]["body_installs"]
+        for profile in plan["profiles"]:
+            if "body" not in profile:
+                continue
+            normalized = json.loads(json.dumps(profile["body_installs"]))
+            for group in normalized:
+                for choice in group:
+                    scope = choice["scope"]
+                    if "avatar" in scope:
+                        scope["avatar"] = "$body"
+                    if "owned" in scope:
+                        scope["owned"] = "$player"
+            assert normalized == newcomer
+            choices = [choice for group in profile["body_installs"] for choice in group]
+            owner_scope = {"owned": f"p:{profile['id']}"}
+            assert {row["slot"] for row in choices if row["scope"] == owner_scope} == {
+                "use",
+                "take",
+                "move",
+            }
+            assert {
+                row["slot"] for row in choices if row["scope"] == {"avatar": profile["body"]}
+            } == {"animate", "camera"}
+            assert all(row["rights"] == [row["slot"]] and row["expires_s"] > 0 for row in choices)
+            build = [
+                r
+                for r in plan["grants"]
+                if isinstance(r["holder"], dict)
+                and r["holder"]["on"] == profile["body"]
+                and r["rights"] == ["build"]
+            ]
+            own_plots = [row["at"] for row in plan["land"]["lots"] if row["owner"] == profile["id"]]
+            assert sorted(row["scope"]["plot_at"] for row in build) == sorted(own_plots)
+            assert all(row["holder"]["script"] == "body" for row in build)
 
 
 def test_root_architect_allowance_and_balance_holders(authored):
-    plan = select(authored, "seeded", True)
+    plan = select(authored, "seeded")
     allowance = next(r for r in plan["grants"] if r["holder"] == "p:1")
     assert allowance["issuer"] == 0 and allowance["scope"] == {"account": "p:0"}
     assert allowance["cap"] == 1000000 and allowance["period_s"] == 604800
@@ -2065,6 +2035,11 @@ def test_joined_player_can_build_sell_and_rejoin_after_restore(tmp_path, baked_p
             # A newcomer arrives beside the port and can see where they are.
             assert any(row.get("says", {}).get("name") == "Port Zero" for row in observed["things"])
             assert (await session.tool("do", {"action": "engine.balance"}))["balance"] == 0
+            # The start file's models are the public library a newcomer may place.
+            library = await session.tool("inspect", {"target": "models", "limit": 100})
+            names = {row.get("name") for row in library["models"]}
+            assert "Monorail port" in names and library["next_cursor"] is None
+            assert not any(row.get("private") for row in library["models"])
             moved = await cli.run(
                 cli.parser().parse_args(
                     [

@@ -202,7 +202,7 @@ int main() {
     const auto ids = ad::declare_admin(f.terms, native);
     const auto count = f.terms.rows.size();
     require(ad::declare_admin(f.terms, native).grant == ids.grant && f.terms.rows.size() == count &&
-                native.rows.size() == 7,
+                native.rows.size() == 8,
             "administration declarations changed registry identities on restore");
     auto invoke = [&](step::NativeCall input) {
       const auto *player = std::get_if<PlayerId>(&input.request.caller);
@@ -249,6 +249,23 @@ int main() {
                  .changed &&
             players.rows[2].groups == std::vector<GroupId>{1},
         "controller membership mutation was not sorted/idempotent");
+    auto &model = f.catalog_state.models.rows[1];
+    model.author = 1;
+    model.everyone = false;
+    model.group = 0;
+    require(!catalog::may_place(model, 2, players.rows[2].groups) &&
+                !run(2, ids.model_share, {}, {{"model", "m:1"}, {"public", true}}).reply["ok"] &&
+                !run(3, ids.model_share, {}, {{"model", "m:1"}, {"public", true}}).reply["ok"],
+            "only a private model's author may place or share it");
+    require(run(1, ids.model_share, {}, {{"model", "m:1"}, {"group", "group:1"}}).changed &&
+                model.group == 1 && catalog::may_place(model, 2, players.rows[2].groups) &&
+                !catalog::may_place(model, 3, players.rows[3].groups),
+            "sharing a model with a group let its members, and only them, place it");
+    require(run(1, ids.model_share, {}, {{"model", "m:1"}, {"group", nullptr}, {"public", true}})
+                    .changed &&
+                model.group == 0 && model.everyone &&
+                catalog::may_place(model, 3, players.rows[3].groups),
+            "a public model is placeable by everyone");
     auto settings = run(1, ids.preset, f.a,
                         {{"everyone", {"use"}},
                          {"group_rights", {"edit"}},

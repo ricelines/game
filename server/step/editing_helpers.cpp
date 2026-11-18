@@ -38,11 +38,10 @@ ModelId model(const catalog::Models &models, const perm::Players &players,
   if (id >= models.rows.size() || models.rows[id].id != id)
     throw std::invalid_argument("unknown model");
   const auto *author = std::get_if<PlayerId>(&call.request.caller);
-  const auto group = models.rows[id].group;
-  if (!author || !*author ||
-      (models.rows[id].author != *author &&
-       (!group || !std::binary_search(players.rows[*author].groups.begin(),
-                                      players.rows[*author].groups.end(), group))))
+  const auto groups = author && *author < players.rows.size()
+                          ? std::span<const GroupId>(players.rows[*author].groups)
+                          : std::span<const GroupId>{};
+  if (!author || !catalog::model_member(models.rows[id], *author, groups))
     throw PolicyDenied("model_author", "m:" + std::to_string(id),
                        "only the model author or a model group member may edit its defaults",
                        "ask p:" + std::to_string(models.rows[id].author) +

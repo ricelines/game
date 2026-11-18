@@ -75,7 +75,7 @@ def registry(directory: Path) -> dict:
     }
 
 
-def select(document: dict, mode: str, stakes: bool) -> dict:
+def select(document: dict, mode: str) -> dict:
     """Select explicit authored records; membership never depends on agent purposes."""
     result = {}
     for name, value in document.items():
@@ -86,14 +86,8 @@ def select(document: dict, mode: str, stakes: bool) -> dict:
         for record in value:
             if mode not in record.get("starts", ["seeded", "forage"]):
                 continue
-            if "stakes" in record and record["stakes"] != stakes:
-                continue
             result[name].append(
-                {
-                    key: deepcopy(item)
-                    for key, item in record.items()
-                    if key not in {"starts", "stakes"}
-                }
+                {key: deepcopy(item) for key, item in record.items() if key != "starts"}
             )
     result["land"]["lots"] = select_lots = []
     for lot in document["land"].get("lots", []):
@@ -221,7 +215,7 @@ def prepare(
     config: Path = ROOT / "config.toml",
 ) -> dict:
     original = source.read_bytes()
-    plan = select(json.loads(original), mode, stakes)
+    plan = select(json.loads(original), mode)
     validate_symbols(plan)
     settings = tomllib.loads(config.read_text())
     for term, value in plan["world_settings"].items():

@@ -267,7 +267,7 @@ class Journey:
         arguments = {"model": model, "position": position}
         if params is not None:
             arguments["params"] = params
-        result = await self.act(actor, "base.place", **arguments)
+        result = await self.act(actor, "engine.create", **arguments)
         require(result.get("ok") and result.get("created"), "normal authored placement failed")
         created = [await self.tool(actor, "inspect", target=h) for h in result["created"]]
         roots = [row for row in created if row.get("parent") is None and row.get("model") == model]
@@ -320,9 +320,9 @@ async def run(options):
             )
             test.report["failed_cad_publication"] = {"job": failed, "event": event}
             invalid_actions = [
-                ("base.make_material", "self", {"material": "base.wood", "kg": "wrong"}),
+                ("base.move_to", "self", {"point": "wrong"}),
                 ("novel.missing_action", "self", {"value": 123}),
-                ("base.make_material", "o:broken", {"material": "base.wood", "kg": 0.001}),
+                ("base.move_to", "o:broken", {"point": [0, 0, 0]}),
             ]
             denied = []
             for action, target, args in invalid_actions:
@@ -363,7 +363,7 @@ async def run(options):
             async def ordinary_inputs():
                 observed, changed = await asyncio.gather(
                     test.tool("author", "look"),
-                    test.act("other", "base.make_material", material="base.wood", kg=0.001),
+                    test.act("other", "base.speak", text="Still here."),
                 )
                 require(
                     observed.get("things") is not None and changed.get("ok"),
@@ -409,6 +409,10 @@ async def run(options):
                 variant["model"] == model, "variant registration created a new root model identity"
             )
             await test.open_entrance()
+            # A newly registered model is private; publish it so the other owner may place it
+            # while only its author may still edit it.
+            shared = await test.act("author", "engine.model_share", model=model, public=True)
+            require(shared.get("ok"), "the author could not publish the model")
             first, first_assembly = await test.place("author", model)
             second, second_assembly = await test.place("other", model, variant["params"])
             await asyncio.gather(test.approach("author", first), test.approach("other", second))
@@ -416,7 +420,7 @@ async def run(options):
                 (
                     await test.act(
                         "author",
-                        "base.reconfigure",
+                        "engine.reconfigure",
                         target=first,
                         model=model,
                         params=variant["params"],
@@ -432,7 +436,7 @@ async def run(options):
             require(
                 (
                     await test.act(
-                        "author", "base.reconfigure", target=first, model=model, params=0
+                        "author", "engine.reconfigure", target=first, model=model, params=0
                     )
                 ).get("ok"),
                 "ordinary return to model defaults failed",
@@ -456,22 +460,22 @@ async def run(options):
                 changed = await asyncio.gather(
                     test.act(
                         "author",
-                        "base.reconfigure",
+                        "engine.reconfigure",
                         target=first,
                         model=model,
                         params=variant["params"],
                     ),
-                    test.act("other", "base.reconfigure", target=second, model=model, params=0),
+                    test.act("other", "engine.reconfigure", target=second, model=model, params=0),
                 )
                 require(
                     all(row.get("ok") for row in changed),
                     "independent owner reconfigurations failed during definition bake",
                 )
                 returned = await asyncio.gather(
-                    test.act("author", "base.reconfigure", target=first, model=model, params=0),
+                    test.act("author", "engine.reconfigure", target=first, model=model, params=0),
                     test.act(
                         "other",
-                        "base.reconfigure",
+                        "engine.reconfigure",
                         target=second,
                         model=model,
                         params=variant["params"],

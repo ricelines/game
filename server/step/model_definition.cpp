@@ -119,12 +119,11 @@ revise_model(amber::ObjectState &objects_state, amber::catalog::State &catalog_s
   const auto author = std::get_if<PlayerId>(&call.request.caller);
   if (!target || target >= models.rows.size() || models.rows[target].id != target)
     throw std::invalid_argument("unknown model");
-  const auto group = models.rows[target].group;
   const auto &players = perm_state.players;
-  if (!author || !*author ||
-      (models.rows[target].author != *author &&
-       (!group || !std::binary_search(players.rows[*author].groups.begin(),
-                                      players.rows[*author].groups.end(), group))))
+  const auto author_groups = author && *author < players.rows.size()
+                                 ? std::span<const GroupId>(players.rows[*author].groups)
+                                 : std::span<const GroupId>{};
+  if (!author || !catalog::model_member(models.rows[target], *author, author_groups))
     return structural_denied(
         "edit", call.arguments.at("model").get<std::string>(),
         "only the model author or a model group member can edit its definition",

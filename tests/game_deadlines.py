@@ -227,7 +227,7 @@ async def navigation(evidence, mira):
         and plot["bounds"][1] <= 80 < plot["bounds"][3]
     )
     placed = await mira.act(
-        "base.place",
+        "engine.create",
         model=registered["model"],
         position=[bounds[0] + 2, bounds[3] - 2, 3],
         material="base.wood",

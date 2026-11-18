@@ -436,22 +436,6 @@
     "description": "seated"
   },
   {
-    "name": "base.fabricator",
-    "kind": "flag",
-    "source": "state",
-    "dimensions": [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0
-    ],
-    "description": "fabricator"
-  },
-  {
     "name": "aq.alive",
     "kind": "flag",
     "source": "state",
@@ -914,22 +898,6 @@
       0
     ],
     "description": "daylight"
-  },
-  {
-    "name": "base.energy_pace",
-    "kind": "quantity",
-    "source": "setting",
-    "dimensions": [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0
-    ],
-    "description": "energy pace"
   },
   {
     "name": "base.hand_efficiency",
@@ -1562,127 +1530,6 @@
     ],
     "description": "close",
     "inputs": []
-  },
-  {
-    "name": "base.make_material",
-    "kind": "action",
-    "source": "state",
-    "dimensions": [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0
-    ],
-    "description": "make material",
-    "inputs": [
-      {
-        "name": "material",
-        "type": "term",
-        "optional": false
-      },
-      {
-        "name": "kg",
-        "type": "number",
-        "optional": false
-      }
-    ]
-  },
-  {
-    "name": "base.place",
-    "kind": "action",
-    "source": "state",
-    "dimensions": [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0
-    ],
-    "description": "place",
-    "inputs": [
-      {
-        "name": "model",
-        "type": "string",
-        "optional": false
-      },
-      {
-        "name": "position",
-        "type": "vector",
-        "optional": false
-      },
-      {
-        "name": "params",
-        "type": "integer",
-        "optional": true
-      },
-      {
-        "name": "material",
-        "type": "term",
-        "optional": true
-      },
-      {
-        "name": "yaw",
-        "type": "number",
-        "optional": true
-      }
-    ]
-  },
-  {
-    "name": "base.dismantle",
-    "kind": "action",
-    "source": "state",
-    "dimensions": [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0
-    ],
-    "description": "dismantle",
-    "inputs": []
-  },
-  {
-    "name": "base.reconfigure",
-    "kind": "action",
-    "source": "state",
-    "dimensions": [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0
-    ],
-    "description": "reconfigure",
-    "inputs": [
-      {
-        "name": "model",
-        "type": "string",
-        "optional": false
-      },
-      {
-        "name": "params",
-        "type": "integer",
-        "optional": true
-      },
-      {
-        "name": "material",
-        "type": "term",
-        "optional": true
-      }
-    ]
   },
   {
     "name": "base.feed",

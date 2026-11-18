@@ -63,7 +63,7 @@ NativeCompletion native_exchange(amber::ObjectState &objects_state, amber::perm:
                                  space::State &space_state, const DeliveryTargets &delivery,
                                  const amber::Settings &settings, react::ExchangeAction operation,
                                  const NativeCall &call, TermId plot_changed);
-NativeCompletion native_permissions(const amber::catalog::State &catalog_state,
+NativeCompletion native_permissions(amber::catalog::State &catalog_state,
                                     const amber::react::State &react_state,
                                     amber::perm::State &perm_state,
                                     amber::ObjectState &objects_state, const perm::LandSettings &,

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <span>
 #include <unordered_map>
 
 namespace amber::catalog {
@@ -64,6 +65,9 @@ struct Model {
   ScriptId script = 0;
   std::map<std::string, ModelId> parts;
   GroupId group = 0;
+  // Its author and its group's members may edit and place it; everyone may
+  // place a public model.
+  bool everyone = false;
 };
 struct Models {
   std::vector<Model> rows{Model{}};
@@ -108,6 +112,9 @@ void import_asset(Assets &, Asset);
 const std::map<std::string, ModelId> &part_models(const Models &, const ParameterBlocks &, ModelId,
                                                   std::uint32_t params);
 EffectiveAsset resolve_asset(const Models &, const ParameterBlocks &, ModelId, std::uint32_t);
+// Player groups are sorted, as perm keeps them.
+bool model_member(const Model &, PlayerId, std::span<const GroupId> player_groups);
+bool may_place(const Model &, PlayerId, std::span<const GroupId> player_groups);
 struct RevisedParameter {
   std::uint32_t before = 0, after = 0;
 };

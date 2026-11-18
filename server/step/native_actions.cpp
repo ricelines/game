@@ -1,5 +1,6 @@
 #include "action_private.hpp"
 #include "catalog/catalog.hpp"
+#include "replacement_private.hpp"
 #include "settings.hpp"
 #include <stdexcept>
 
@@ -73,6 +74,31 @@ NativeCompletion native_construction(amber::ObjectState &objects_state,
   const auto authority_read = authority(std::as_const(objects));
   const auto attribution_read = attribution(objects);
   NativeCompletion out;
+  if ((operation == react::ConstructionAction::Create ||
+       operation == react::ConstructionAction::Reconfigure) &&
+      call.arguments.contains("model")) {
+    // Placing a model, new or as a different binding, needs the right to use it;
+    // changing an owned object's parameters does not.
+    const auto model = structural_detail::instance_binding(call.arguments, models,
+                                                           catalog_state.parameters, values.terms)
+                           .model;
+    const auto target = call.request.target;
+    const bool same = operation == react::ConstructionAction::Reconfigure &&
+                      values.identity.valid(target) &&
+                      values.identity.model[target.slot()] == model;
+    const auto receiver = structural_detail::native_input(call).receiver;
+    const auto player = std::holds_alternative<PlayerId>(call.request.caller)
+                            ? std::get<PlayerId>(call.request.caller)
+                        : values.identity.valid(receiver) ? authority_read.owner[receiver.slot()]
+                                                          : PlayerId{};
+    const auto &players = perm_state.players.rows;
+    if (!same && player < players.size() &&
+        !catalog::may_place(models.rows[model], player, players[player].groups))
+      return structural_detail::structural_denied(
+          "place", "m:" + std::to_string(model),
+          "this model is private to its author and its group",
+          "place a public model, or one you or your group made");
+  }
   switch (operation) {
   case react::ConstructionAction::Create: {
     out = create_instance(objects_state, catalog_state, geometry, values, space_state, perm_state,
@@ -205,7 +231,7 @@ NativeCompletion native_exchange(amber::ObjectState &objects_state, amber::perm:
   }
   return out;
 }
-NativeCompletion native_permissions(const amber::catalog::State &catalog_state,
+NativeCompletion native_permissions(amber::catalog::State &catalog_state,
                                     const amber::react::State &react_state,
                                     amber::perm::State &perm_state,
                                     amber::ObjectState &objects_state,
@@ -247,6 +273,10 @@ NativeCompletion native_permissions(const amber::catalog::State &catalog_state,
   case react::PermissionAction::PlotPermissions: {
     out = plot_permissions(perm_state, settings, call,
                            react_state.terms.by_name.at("base.plot_changed"));
+    break;
+  }
+  case react::PermissionAction::ModelShare: {
+    out = model_share(catalog_state.models, groups, players, call);
     break;
   }
   }

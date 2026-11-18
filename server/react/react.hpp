@@ -506,7 +506,8 @@ enum class PermissionAction {
   Preset,
   GroupCreate,
   GroupMember,
-  PlotPermissions
+  PlotPermissions,
+  ModelShare
 };
 enum class ScriptAction { Install, Uninstall, ModelScript };
 enum class WritingAction { EditText, ModelText, EditDetail };

@@ -97,6 +97,12 @@ AdminDeclarations declare_admin(react::Terms &terms, react::NativeActions &nativ
       "As group controller, add/remove a player; any member may leave themself.",
       schema({{"group", str}, {"player", str}, {"member", boolean}}, {"group", "player", "member"},
              {{"group", "group:GROUP_ID"}, {"player", "p:PLAYER_ID"}, {"member", true}}));
+  ids.model_share = add(
+      react::PermissionAction::ModelShare, "engine.model_share",
+      "As the model's author, share it with one of your groups (null stops sharing) or make it "
+      "public. Group members may place and edit it; everyone may place a public model.",
+      schema({{"model", str}, {"group", group}, {"public", boolean}}, {"model"},
+             {{"model", "m:MODEL_ID"}, {"public", true}}));
   ids.plot_permissions =
       add(react::PermissionAction::PlotPermissions, "engine.plot_permissions",
           "As current plot owner, patch build/enter/run_scripts rights, assigned group and player "

@@ -62,20 +62,6 @@
       "world_rule": false
     },
     {
-      "key": "stakes",
-      "file": "scripts/stakes.luau",
-      "author": 1,
-      "world_rule": true,
-      "stakes": true
-    },
-    {
-      "key": "stakes_free",
-      "file": "scripts/stakes_free.luau",
-      "author": 1,
-      "world_rule": true,
-      "stakes": false
-    },
-    {
       "key": "wood_impact",
       "file": "scripts/wood_impact.luau",
       "author": 1,
@@ -1066,7 +1052,6 @@
     "base.candela_per_watt": 10,
     "base.collector_yield": 250,
     "base.daylight": 1,
-    "base.energy_pace": 0.001,
     "base.hand_efficiency": 0.25,
     "base.buffer_capacity": 1000000,
     "base.buffer_rate": 800,
@@ -2705,8 +2690,7 @@
       ],
       "state": {
         "base.charge": 10000000,
-        "base.seated": false,
-        "base.fabricator": true
+        "base.seated": false
       },
       "settings": {},
       "preset": [
@@ -2736,8 +2720,7 @@
       ],
       "state": {
         "base.charge": 10000000,
-        "base.seated": false,
-        "base.fabricator": true
+        "base.seated": false
       },
       "settings": {},
       "preset": [
@@ -2767,8 +2750,7 @@
       ],
       "state": {
         "base.charge": 10000000,
-        "base.seated": false,
-        "base.fabricator": true
+        "base.seated": false
       },
       "settings": {},
       "preset": [
@@ -2798,8 +2780,7 @@
       ],
       "state": {
         "base.charge": 10000000,
-        "base.seated": false,
-        "base.fabricator": true
+        "base.seated": false
       },
       "settings": {},
       "preset": [
@@ -2829,8 +2810,7 @@
       ],
       "state": {
         "base.charge": 10000000,
-        "base.seated": false,
-        "base.fabricator": true
+        "base.seated": false
       },
       "settings": {},
       "preset": [
@@ -2860,8 +2840,7 @@
       ],
       "state": {
         "base.charge": 10000000,
-        "base.seated": false,
-        "base.fabricator": true
+        "base.seated": false
       },
       "settings": {},
       "preset": [
@@ -2993,222 +2972,6 @@
   ],
   "grants": [
     {
-      "issuer": 2,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.mira"
-      },
-      "scope": {
-        "owned": "p:2"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": true
-    },
-    {
-      "issuer": 2,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.mira"
-      },
-      "scope": {
-        "owned": "p:2"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": false
-    },
-    {
-      "issuer": 3,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.sol"
-      },
-      "scope": {
-        "owned": "p:3"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": true
-    },
-    {
-      "issuer": 3,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.sol"
-      },
-      "scope": {
-        "owned": "p:3"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": false
-    },
-    {
-      "issuer": 4,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.ivo"
-      },
-      "scope": {
-        "owned": "p:4"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": true
-    },
-    {
-      "issuer": 4,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.ivo"
-      },
-      "scope": {
-        "owned": "p:4"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": false
-    },
-    {
-      "issuer": 5,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.nia"
-      },
-      "scope": {
-        "owned": "p:5"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": true
-    },
-    {
-      "issuer": 5,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.nia"
-      },
-      "scope": {
-        "owned": "p:5"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": false
-    },
-    {
-      "issuer": 6,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.rue"
-      },
-      "scope": {
-        "owned": "p:6"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": true
-    },
-    {
-      "issuer": 6,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.rue"
-      },
-      "scope": {
-        "owned": "p:6"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": false
-    },
-    {
-      "issuer": 7,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.oren"
-      },
-      "scope": {
-        "owned": "p:7"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": true
-    },
-    {
-      "issuer": 7,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.oren"
-      },
-      "scope": {
-        "owned": "p:7"
-      },
-      "rights": [
-        "edit",
-        "destroy"
-      ],
-      "cap": 0,
-      "period_s": 0,
-      "expires_s": 31536000,
-      "stakes": false
-    },
-    {
       "issuer": 0,
       "holder": "p:1",
       "scope": {
@@ -3262,90 +3025,6 @@
       ]
     },
     {
-      "issuer": 2,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.mira"
-      },
-      "scope": {
-        "plot_at": [
-          8,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": true
-    },
-    {
-      "issuer": 2,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.mira"
-      },
-      "scope": {
-        "plot_at": [
-          24,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": true
-    },
-    {
-      "issuer": 2,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.mira"
-      },
-      "scope": {
-        "plot_at": [
-          8,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": false
-    },
-    {
-      "issuer": 2,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.mira"
-      },
-      "scope": {
-        "plot_at": [
-          24,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": false
-    },
-    {
       "issuer": 3,
       "holder": {
         "script": "body",
@@ -3364,48 +3043,6 @@
       "starts": [
         "seeded"
       ]
-    },
-    {
-      "issuer": 3,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.sol"
-      },
-      "scope": {
-        "plot_at": [
-          40,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": true
-    },
-    {
-      "issuer": 3,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.sol"
-      },
-      "scope": {
-        "plot_at": [
-          40,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": false
     },
     {
       "issuer": 4,
@@ -3428,48 +3065,6 @@
       ]
     },
     {
-      "issuer": 4,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.ivo"
-      },
-      "scope": {
-        "plot_at": [
-          56,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": true
-    },
-    {
-      "issuer": 4,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.ivo"
-      },
-      "scope": {
-        "plot_at": [
-          56,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": false
-    },
-    {
       "issuer": 5,
       "holder": {
         "script": "body",
@@ -3488,48 +3083,6 @@
       "starts": [
         "seeded"
       ]
-    },
-    {
-      "issuer": 5,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.nia"
-      },
-      "scope": {
-        "plot_at": [
-          -16,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": true
-    },
-    {
-      "issuer": 5,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.nia"
-      },
-      "scope": {
-        "plot_at": [
-          -16,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": false
     },
     {
       "issuer": 6,
@@ -3552,48 +3105,6 @@
       ]
     },
     {
-      "issuer": 6,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.rue"
-      },
-      "scope": {
-        "plot_at": [
-          -32,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": true
-    },
-    {
-      "issuer": 6,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.rue"
-      },
-      "scope": {
-        "plot_at": [
-          -32,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": false
-    },
-    {
       "issuer": 7,
       "holder": {
         "script": "body",
@@ -3612,48 +3123,6 @@
       "starts": [
         "seeded"
       ]
-    },
-    {
-      "issuer": 7,
-      "holder": {
-        "script": "stakes",
-        "on": "resident.oren"
-      },
-      "scope": {
-        "plot_at": [
-          -48,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": true
-    },
-    {
-      "issuer": 7,
-      "holder": {
-        "script": "stakes_free",
-        "on": "resident.oren"
-      },
-      "scope": {
-        "plot_at": [
-          -48,
-          50
-        ]
-      },
-      "rights": [
-        "build"
-      ],
-      "expires_s": 31536000,
-      "starts": [
-        "seeded"
-      ],
-      "stakes": false
     },
     {
       "issuer": 0,
@@ -3947,188 +3416,7 @@
       "payload": null
     }
   ],
-  "script_state": [
-    {
-      "target": "resident.mira",
-      "script": "stakes",
-      "stakes": true,
-      "entries": [
-        {
-          "value": 500,
-          "key_term": "base.wood"
-        },
-        {
-          "value": 300,
-          "key_term": "base.steel"
-        },
-        {
-          "value": 300,
-          "key_term": "base.glass"
-        },
-        {
-          "value": 50,
-          "key_term": "base.ceramic"
-        },
-        {
-          "value": 1000,
-          "key_term": "base.stone"
-        }
-      ],
-      "starts": [
-        "seeded"
-      ]
-    },
-    {
-      "target": "resident.sol",
-      "script": "stakes",
-      "stakes": true,
-      "entries": [
-        {
-          "value": 500,
-          "key_term": "base.wood"
-        },
-        {
-          "value": 300,
-          "key_term": "base.steel"
-        },
-        {
-          "value": 300,
-          "key_term": "base.glass"
-        },
-        {
-          "value": 50,
-          "key_term": "base.ceramic"
-        },
-        {
-          "value": 1000,
-          "key_term": "base.stone"
-        }
-      ],
-      "starts": [
-        "seeded"
-      ]
-    },
-    {
-      "target": "resident.ivo",
-      "script": "stakes",
-      "stakes": true,
-      "entries": [
-        {
-          "value": 500,
-          "key_term": "base.wood"
-        },
-        {
-          "value": 300,
-          "key_term": "base.steel"
-        },
-        {
-          "value": 300,
-          "key_term": "base.glass"
-        },
-        {
-          "value": 50,
-          "key_term": "base.ceramic"
-        },
-        {
-          "value": 1000,
-          "key_term": "base.stone"
-        }
-      ],
-      "starts": [
-        "seeded"
-      ]
-    },
-    {
-      "target": "resident.nia",
-      "script": "stakes",
-      "stakes": true,
-      "entries": [
-        {
-          "value": 500,
-          "key_term": "base.wood"
-        },
-        {
-          "value": 300,
-          "key_term": "base.steel"
-        },
-        {
-          "value": 300,
-          "key_term": "base.glass"
-        },
-        {
-          "value": 50,
-          "key_term": "base.ceramic"
-        },
-        {
-          "value": 1000,
-          "key_term": "base.stone"
-        }
-      ],
-      "starts": [
-        "seeded"
-      ]
-    },
-    {
-      "target": "resident.rue",
-      "script": "stakes",
-      "stakes": true,
-      "entries": [
-        {
-          "value": 500,
-          "key_term": "base.wood"
-        },
-        {
-          "value": 300,
-          "key_term": "base.steel"
-        },
-        {
-          "value": 300,
-          "key_term": "base.glass"
-        },
-        {
-          "value": 50,
-          "key_term": "base.ceramic"
-        },
-        {
-          "value": 1000,
-          "key_term": "base.stone"
-        }
-      ],
-      "starts": [
-        "seeded"
-      ]
-    },
-    {
-      "target": "resident.oren",
-      "script": "stakes",
-      "stakes": true,
-      "entries": [
-        {
-          "value": 500,
-          "key_term": "base.wood"
-        },
-        {
-          "value": 300,
-          "key_term": "base.steel"
-        },
-        {
-          "value": 300,
-          "key_term": "base.glass"
-        },
-        {
-          "value": 50,
-          "key_term": "base.ceramic"
-        },
-        {
-          "value": 1000,
-          "key_term": "base.stone"
-        }
-      ],
-      "starts": [
-        "seeded"
-      ]
-    }
-  ],
+  "script_state": [],
   "land": {
     "way_group": 1,
     "lots": [

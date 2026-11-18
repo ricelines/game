@@ -514,6 +514,51 @@ step::NativeCompletion group_member(const perm::Groups &groups, perm::Players &p
     return bad_input(error.what());
   }
 }
+step::NativeCompletion model_share(catalog::Models &models, const perm::Groups &groups,
+                                   const perm::Players &players, const step::NativeCall &call) {
+  if (!std::holds_alternative<PlayerId>(call.request.caller))
+    return denied("player_caller", "model sharing", "this action requires a current player caller",
+                  "have the player perform this administrative action directly");
+  try {
+    const auto who = player(call, players);
+    const auto id = step::identifier(call.arguments.at("model"), "m:");
+    if (id >= models.rows.size() || models.rows[id].id != id || !models.rows[id].part_name.empty())
+      throw std::invalid_argument("unknown model");
+    auto &model = models.rows[id];
+    if (model.author != who)
+      return denied("model_author", "m:" + std::to_string(id),
+                    "only the model's author may share it",
+                    "ask p:" + std::to_string(model.author) + " to share this model");
+    auto group = model.group;
+    if (call.arguments.contains("group")) {
+      const auto &value = call.arguments.at("group");
+      group = value.is_null() ? GroupId{} : step::identifier(value, "group:");
+      if (group && (group >= groups.rows.size() || groups.rows[group].id != group))
+        throw std::invalid_argument("unknown group");
+      if (group && !std::ranges::binary_search(players.rows[who].groups, group))
+        return denied("group_membership", "group:" + std::to_string(group),
+                      "you may share a model only with a group you belong to",
+                      "join the group first, or choose one of your groups");
+    }
+    const auto everyone = call.arguments.value("public", model.everyone);
+    const bool changed = group != model.group || everyone != model.everyone;
+    // A model's declared parts are placed with it, so they share its rights.
+    std::vector<ModelId> pending{id};
+    while (!pending.empty()) {
+      auto &row = models.rows[pending.back()];
+      pending.pop_back();
+      row.group = group;
+      row.everyone = everyone;
+      for (const auto &[name, part] : row.parts)
+        pending.push_back(part);
+    }
+    return result(changed, {{"model", "m:" + std::to_string(id)},
+                            {"group", group ? Json("group:" + std::to_string(group)) : Json()},
+                            {"public", everyone}});
+  } catch (const std::exception &error) {
+    return bad_input(error.what());
+  }
+}
 step::NativeCompletion plot_permissions(perm::State &state, const perm::LandSettings &settings,
                                         const step::NativeCall &call, TermId plot_changed) {
   auto &plots = state.plots;
