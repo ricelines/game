@@ -1907,16 +1907,19 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
     auto &body = found->second;
     if (!identity.valid({bits}))
       continue;
-    // Attached bodies are posed by their parents (follow below), never simulated;
-    // reading them back from Jolt would add round-off that re-poses them each step.
-    if (!body.character && !n.attachments.contains(bits)) {
-      JPH::RVec3 position;
-      JPH::Quat rotation;
-      n.physics.GetBodyInterface().GetPositionAndRotation(body.body, position, rotation);
-      body.pose = {av(position), aq(rotation)};
-      if (body.own_geometry)
-        n.physics.GetBodyInterface().SetPositionAndRotation(
-            body.own_geometry->query_body, position, rotation, JPH::EActivation::DontActivate);
+    if (!body.character) {
+      // Attached bodies are posed by their parents (follow below); reading them
+      // back from Jolt would add round-off that re-poses them every step. A
+      // scripted kinematic move is Jolt's to report.
+      if (!n.attachments.contains(bits) || body.kinematic_start) {
+        JPH::RVec3 position;
+        JPH::Quat rotation;
+        n.physics.GetBodyInterface().GetPositionAndRotation(body.body, position, rotation);
+        body.pose = {av(position), aq(rotation)};
+        if (body.own_geometry)
+          n.physics.GetBodyInterface().SetPositionAndRotation(
+              body.own_geometry->query_body, position, rotation, JPH::EActivation::DontActivate);
+      }
       if (body.kinematic_start) {
         n.physics.GetBodyInterface().SetLinearAndAngularVelocity(body.body, JPH::Vec3::sZero(),
                                                                  JPH::Vec3::sZero());

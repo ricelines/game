@@ -216,18 +216,39 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
     space::Bounds bounds;
     float distance_m, angular_size;
   };
+  const auto speed = [&](Handle object) {
+    const auto found = std::ranges::lower_bound(
+        motion, object.bits, {}, [](const MotionSample &row) { return row.object.bits; });
+    return found != motion.end() && found->object == object ? found->velocity.length() : 0.f;
+  };
+  const auto &attached = space_state.physical_relations.attached_to;
   std::vector<Candidate> candidates;
   candidates.reserve(nearby.size());
   std::unordered_set<std::uint64_t> visited;
+  visited.reserve(nearby.size());
   for (const auto &row : nearby) {
-    const auto object = logical_root(world, identity, parts, row.object);
+    // A lone body (no declared parent part, nothing attached to it) is its own
+    // root, and its bounds are the box near() already measured.
+    const auto *parents = parts.in.get(row.object.slot());
+    const auto *children = attached.in.get(row.object.slot());
+    const bool lone = (!parents || parents->empty()) && (!children || children->empty());
+    const auto object = lone ? row.object : logical_root(world, identity, parts, row.object);
     if (object == observer.body || !visited.insert(object.bits).second)
       continue;
-    const auto bounds = space::bounds(space_state, identity, object).value_or(row.world_bounds);
+    const auto bounds =
+        lone ? row.world_bounds
+             : space::bounds(space_state, identity, object).value_or(row.world_bounds);
     const auto size = bounds.max - bounds.min;
     const auto dist = distance(observer.eye, bounds);
-    candidates.push_back(
-        {row, object, bounds, dist, std::max({size.x, size.y, size.z}) / std::max(dist, .001f)});
+    const auto angular = std::max({size.x, size.y, size.z}) / std::max(dist, .001f);
+    // Far, small, still and unlit things are never salient (S5.3): drop them
+    // before sorting rather than after.
+    if (dist > settings.sight_m && object != held &&
+        2 * std::atan(angular / 2) * 180 / std::numbers::pi_v<float> <
+            settings.far_angular_degrees &&
+        speed(object) < settings.moving_m_s && !lights.rows.contains(object.bits))
+      continue;
+    candidates.push_back({row, object, bounds, dist, angular});
   }
   std::sort(candidates.begin(), candidates.end(), [&](const auto &a, const auto &b) {
     const bool near_a = a.nearby.distance_m <= settings.sight_m;
@@ -239,11 +260,6 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
     return a.nearby.distance_m == b.nearby.distance_m ? a.nearby.object < b.nearby.object
                                                       : a.nearby.distance_m < b.nearby.distance_m;
   });
-  const auto speed = [&](Handle object) {
-    const auto found = std::ranges::lower_bound(
-        motion, object.bits, {}, [](const MotionSample &row) { return row.object.bits; });
-    return found != motion.end() && found->object == object ? found->velocity.length() : 0.f;
-  };
   std::vector<space::LightSample> samples, eye_samples;
   bool eye_samples_ready = false;
   std::vector<Handle> ignore, zones;
