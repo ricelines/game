@@ -9,6 +9,7 @@ import re
 import selectors
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -186,6 +187,35 @@ class BakePool:
             if ancestor in (self.jobs_root, self.assets):
                 break
 
+    def _validate_interiors(self, directory, interiors):
+        # interior.bin (S8.4): b"AMBINT01", then per interior float32 min[3], cell edge,
+        # uint32 size[3] and one bit per cell, in manifest order.
+        path = directory / "interior.bin"
+        if not interiors:
+            if path.exists():
+                raise ValueError("Unexpected interior file")
+            return
+        data = self._regular(path).read_bytes()
+        if data[:8] != b"AMBINT01":
+            raise ValueError("Invalid interior file")
+        offset = 8
+        for interior in interiors:
+            if offset + 28 > len(data):
+                raise ValueError("Truncated interior file")
+            *_, edge = struct.unpack_from("<4f", data, offset)
+            size = struct.unpack_from("<3I", data, offset + 16)
+            if (
+                not edge > 0
+                or min(size) < 1
+                or size[0] * size[1] * size[2] > self.config["INTERIOR_CELLS_MAX"]
+            ):
+                raise ValueError("Invalid interior grid")
+            offset += 28 + (size[0] * size[1] * size[2] + 7) // 8
+            if any(opening["radius"] <= 0 for opening in interior["openings"]):
+                raise ValueError("Invalid interior opening")
+        if offset != len(data):
+            raise ValueError("Interior file does not match manifest")
+
     def _validate(self, directory, expected_hash, validated=None):
         self._asset_directory(directory)
         if validated is None:
@@ -213,6 +243,7 @@ class BakePool:
                 or actual["triangles"] > self.config["TRIS_MAX"]
             ):
                 raise ValueError("LOD geometry does not match declaration")
+        self._validate_interiors(directory, manifest["interiors"])
         for role in ("static", "dynamic"):
             filename = manifest["collision"][role]
             if filename is not None:
@@ -278,6 +309,7 @@ class BakePool:
                 "collision.bin",
                 "convex.bin",
                 "mesh.bin",
+                "interior.bin",
             ):
                 path = directory / filename
                 if path.exists():

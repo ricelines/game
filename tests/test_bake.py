@@ -124,6 +124,70 @@ def test_arbitrary_solid_has_no_capacity(tmp_path, config, native):
     assert manifest["cavity"] is None
 
 
+SHOP = """
+import build123d as bd
+PARAMS = {}
+def build(p):
+    shell = bd.Box(8, 10, 3.4, align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN))
+    room = bd.Box(7.6, 9.6, 3, align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN))
+    door = bd.Box(1.2, 1, 2.2, align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN))
+    window = bd.Box(2, 1, 1.2, align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN))
+    return (shell - room.translate((0, 0, 0.2)) - door.translate((-2, -5, 0.2))
+            - window.translate((2, -5, 1.2)))
+"""
+
+
+def interior_cells(path):
+    data = path.read_bytes()
+    assert data[:8] == b"AMBINT01"
+    low = struct.unpack_from("<3f", data, 8)
+    edge = struct.unpack_from("<f", data, 20)[0]
+    size = struct.unpack_from("<3I", data, 24)
+    bits = data[36 : 36 + (size[0] * size[1] * size[2] + 7) // 8]
+
+    def inside(point):
+        cell = [math.floor((point[axis] - low[axis]) / edge) for axis in range(3)]
+        if any(c < 0 or c >= n for c, n in zip(cell, size, strict=True)):
+            return False
+        bit = (cell[2] * size[1] + cell[1]) * size[0] + cell[0]
+        return bool(bits[bit // 8] >> (bit % 8) & 1)
+
+    return inside
+
+
+def test_shop_interior_and_its_openings(tmp_path, config, native):
+    manifest = build(SHOP, tmp_path, config, native)
+    [room] = manifest["interiors"]
+    exact = 7.6 * 9.6 * 3
+    assert exact * 0.8 < room["volume"] <= exact * 1.05
+    inside = interior_cells(tmp_path / "interior.bin")
+    assert inside([0, 0, 1.5]) and inside([3.5, 4.5, 2.9])
+    assert not inside([0, -6, 1]) and not inside([0, 0, 3.6]) and not inside([4.5, 0, 1])
+    openings = sorted(room["openings"], key=lambda o: o["center"][0])
+    assert len(openings) == 2
+    for opening, (x, z, width, height) in zip(
+        openings, [(-2, 1.3, 1.2, 2.2), (2, 1.8, 2, 1.2)], strict=True
+    ):
+        assert opening["center"][0] == pytest.approx(x, abs=0.3)
+        assert opening["center"][1] == pytest.approx(-5, abs=0.5)
+        assert opening["center"][2] == pytest.approx(z, abs=0.3)
+        assert opening["radius"] >= math.hypot(width, height) / 2
+        assert opening["normal"][1] < -0.9
+
+
+def test_solid_and_small_cavities_have_no_interior(tmp_path, config, native):
+    manifest = build(
+        "import build123d as bd\ndef build(p): return bd.Box(4,4,4)\n", tmp_path, config, native
+    )
+    assert manifest["interiors"] == [] and not (tmp_path / "interior.bin").exists()
+    cup = (
+        "from amb.shapes import hollow_cylinder\n"
+        "def build(p):return hollow_cylinder(.05,.1,.005,.005)\n"
+    )
+    manifest = build(cup, tmp_path / "cup", config, native)
+    assert manifest["interiors"] == []
+
+
 @pytest.mark.parametrize("parts", [{}, {"piece": {"solid": 0, "origin": [0, 0, 0]}}])
 def test_container_without_liquid_cavity_fails_bake(tmp_path, config, native, parts):
     source = (

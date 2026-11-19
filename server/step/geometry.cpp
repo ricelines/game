@@ -38,8 +38,17 @@ void import_geometry_asset(GeometryAssets &geometries, space::Space &space,
     const auto mesh = bytes(directory / "collision.bin");
     const auto convex = bytes(directory / "convex.bin");
     const auto triangles = bytes(directory / "mesh.bin");
-    const auto imported =
-        space::import_geometry(space, {mesh, convex, triangles, {asset.minimum, asset.maximum}});
+    std::vector<std::vector<space::InteriorOpening>> openings;
+    for (const auto &interior : asset.manifest.at("interiors")) {
+      auto &rows = openings.emplace_back();
+      for (const auto &opening : interior.at("openings"))
+        rows.push_back({vector(opening.at("center")), opening.at("radius").get<float>(),
+                        vector(opening.at("normal"))});
+    }
+    const auto interiors =
+        openings.empty() ? std::vector<std::byte>{} : bytes(directory / "interior.bin");
+    const auto imported = space::import_geometry(
+        space, {mesh, convex, triangles, {asset.minimum, asset.maximum}, interiors, openings});
     if (!imported.geometry)
       throw std::runtime_error(imported.error);
     prepared.collision = imported.geometry;

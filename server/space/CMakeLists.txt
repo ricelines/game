@@ -2,6 +2,7 @@ add_library(amber_space STATIC
   space.cpp
   assembly.cpp
   custody.cpp
+  interiors.cpp
   properties.cpp
   navigation.cpp
   snapshot.cpp

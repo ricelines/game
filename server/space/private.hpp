@@ -24,6 +24,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace amber::space {
 inline JPH::Vec3 jv(Vec3 v) {
@@ -55,33 +56,65 @@ inline bool overlaps(Bounds a, Bounds b) {
   return a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y &&
          a.min.z <= b.max.z && a.max.z >= b.min.z;
 }
+// A space a model encloses and where sight can enter it (S8.4), in model space:
+// one bit per cell of edge `cell` over `bounds`.
+struct Interior {
+  Bounds bounds;
+  float cell, volume;
+  std::array<std::uint32_t, 3> size;
+  std::vector<std::uint8_t> bits;
+  std::vector<InteriorOpening> openings;
+  bool contains(Vec3 local) const;
+  // Every cell the box overlaps.
+  bool covers(Bounds local) const;
+};
 struct Geometry {
   JPH::ShapeRefC mesh, hull;
   std::vector<Vec3> vertices;
   std::vector<int> indices;
   Bounds bounds;
+  std::vector<Interior> interiors;
 };
-// The object that owns each native body, by Jolt body index; a stale or
-// unused index owns nothing.
+// The object that owns each native body, by Jolt body index, and for a static
+// body the building and room whose interior holds it (S5.3); a stale or unused
+// index owns nothing.
 class BodyOwners {
-  std::vector<std::pair<std::uint32_t, Handle>> rows;
-
 public:
-  Handle find(JPH::BodyID id) const {
+  struct Row {
+    std::uint32_t id = 0;
+    Handle owner, building;
+    std::uint32_t room = 0;
+    // The body is a building: static, opaque and with interiors; and how many
+    // static bodies its interiors hold.
+    bool encloses = false;
+    std::uint32_t held = 0;
+  };
+  const Row *row(JPH::BodyID id) const {
     const auto index = id.GetIndex();
-    return index < rows.size() && rows[index].first == id.GetIndexAndSequenceNumber()
-               ? rows[index].second
-               : Handle{};
+    return index < rows.size() && rows[index].id == id.GetIndexAndSequenceNumber() &&
+                   rows[index].owner
+               ? &rows[index]
+               : nullptr;
+  }
+  Row *row(JPH::BodyID id) { return const_cast<Row *>(std::as_const(*this).row(id)); }
+  Handle find(JPH::BodyID id) const {
+    const auto *found = row(id);
+    return found ? found->owner : Handle{};
   }
   void set(JPH::BodyID id, Handle owner) {
     if (id.GetIndex() >= rows.size())
       rows.resize(id.GetIndex() + 1);
-    rows[id.GetIndex()] = {id.GetIndexAndSequenceNumber(), owner};
+    auto &row = rows[id.GetIndex()] = Row{};
+    row.id = id.GetIndexAndSequenceNumber();
+    row.owner = owner;
   }
   void erase(JPH::BodyID id) {
     if (find(id))
       rows[id.GetIndex()] = {};
   }
+
+private:
+  std::vector<Row> rows;
 };
 struct Mirror {
   struct MembershipPrediction {
@@ -136,13 +169,19 @@ struct NavResult {
   std::vector<unsigned char> bytes;
   std::string error;
 };
+// Object layers: 0 static, 1 moving, 2 sensor, 3 character inner body, 4 attached,
+// non-solid and query bodies, 5 static inside an interior (S5.3).
 // Broadphase trees: 0 static, 1 other bodies and sensors, 2 free characters'
-// inner bodies, which the physics system pairs only with moving bodies.
+// inner bodies, which the physics system pairs only with moving bodies, and 3
+// statics inside interiors, which a look searches only through openings.
+inline bool static_layer(JPH::ObjectLayer layer) {
+  return layer == 0 || layer == 5;
+}
 class Layers final : public JPH::BroadPhaseLayerInterface {
 public:
-  JPH::uint GetNumBroadPhaseLayers() const override { return 3; }
+  JPH::uint GetNumBroadPhaseLayers() const override { return 4; }
   JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override {
-    return JPH::BroadPhaseLayer(layer == 0 ? 0 : layer == 3 ? 2 : 1);
+    return JPH::BroadPhaseLayer(layer == 0 ? 0 : layer == 3 ? 2 : layer == 5 ? 3 : 1);
   }
 };
 // Sensors (layer 2) live in tree 1, so a sensor query searches only that tree.
@@ -155,7 +194,9 @@ public:
       return false;
     if (layer == 2 || layer == 3)
       return tree == 1;
-    return tree != 2 ? layer != 0 || tree != 0 : layer == 1;
+    if (tree == 2)
+      return layer == 1;
+    return !static_layer(layer) || tree == 1;
   }
 };
 class PairFilter final : public JPH::ObjectLayerPairFilter {
@@ -167,7 +208,7 @@ public:
       return false;
     if (a == 2 || b == 2)
       return a == 1 || b == 1;
-    return !(a == 0 && b == 0) && !(a == 3 && b == 3);
+    return !(static_layer(a) && static_layer(b)) && !(a == 3 && b == 3);
   }
 };
 struct CachedContact : Contact {
@@ -197,6 +238,9 @@ struct Space::Native {
   std::vector<Contact> contacts;
   std::vector<RelationChange> zone_changes;
   BodyOwners handles;
+  // Bodies moved into the interior tree so far; it is rebalanced at doublings, as
+  // add() rebalances the others.
+  std::size_t interior_moves = 0;
   struct Listener final : JPH::ContactListener {
     Native &state;
     std::map<JPH::SubShapeIDPair, CachedContact> pairs;
@@ -262,6 +306,20 @@ void erase_edges(Edges &, RelationKind, Handle, std::vector<RelationChange> &);
 OperationResult update_motion(Space::Native &, Mirror &, Motion);
 JPH::ObjectLayer layer(Motion);
 Bounds shape_bounds(const JPH::Shape *, Pose);
+Bounds current_bounds(const Space::Native &, const Mirror &);
+// near() over the broadphase trees the filter allows, also listing the bodies
+// found that are buildings, when asked.
+void near(const Space &, IdentityRead, Vec3, float radius_m, QueryFilter,
+          const JPH::BroadPhaseLayerFilter &, std::vector<Nearby> &,
+          std::vector<const Mirror *> *buildings = nullptr);
+// The geometry of a static opaque body whose model has interiors; one that
+// passes light hides nothing.
+const Geometry *building(const Space::Native &, const Mirror &);
+std::vector<Interior> decode_interiors(std::span<const std::byte>,
+                                       std::span<const std::vector<InteriorOpening>>);
+// Puts a static body in or out of the interior layer, and when the object has
+// interiors, the static bodies around it too (S5.3).
+void sort_interiors(Space::Native &, Handle object, Bounds old, Bounds current);
 bool navigates(const Mirror &);
 void native_pose(Space::Native &, Mirror &, Pose);
 JPH::BodyID create_rigid(Space::Native &, const Mirror &, Motion);

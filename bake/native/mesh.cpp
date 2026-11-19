@@ -23,6 +23,8 @@
 #include <limits>
 #include <queue>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using Json = nlohmann::json;
@@ -145,22 +147,37 @@ static bool triangle_box(const std::array<VoxelPoint, 3> &triangle, const VoxelP
   return !separated(cross(subtract(v[1], v[0]), subtract(v[2], v[0])));
 }
 
-static Json capacity(const std::vector<Point> &vertices, const std::vector<unsigned> &indices,
-                     unsigned grid) {
+// Cells of edge h over [low, high] with pad empty layers on every side. A cell is
+// solid when any triangle touches it (S8.4).
+struct Voxels {
+  VoxelPoint origin;
+  double h;
+  int nx, ny, nz;
+  std::vector<uint8_t> solid;
+  size_t index(int x, int y, int z) const { return size_t((size_t(z) * ny + y) * nx + x); }
+};
+
+static std::pair<VoxelPoint, VoxelPoint> extent(const std::vector<Point> &vertices) {
   VoxelPoint low = voxel_point(vertices[0]), high = low;
   for (const auto &v : vertices)
     for (int axis = 0; axis < 3; ++axis) {
       low[axis] = std::min(low[axis], double(v[axis]));
       high[axis] = std::max(high[axis], double(v[axis]));
     }
-  const double h = std::max({high[0] - low[0], high[1] - low[1], high[2] - low[2]}) / double(grid);
-  const int nx = int(std::ceil((high[0] - low[0]) / h)) + 2;
-  const int ny = int(std::ceil((high[1] - low[1]) / h)) + 2;
-  const int nz = int(std::ceil((high[2] - low[2]) / h)) + 2;
-  const auto count = size_t(nx) * ny * nz;
-  std::vector<uint8_t> solid(count, 0), visited(count, 0);
-  auto index = [&](int x, int y, int z) { return size_t((z * ny + y) * nx + x); };
-  auto height = [&](int z) { return low[2] + (double(z) - 0.5) * h; };
+  return {low, high};
+}
+
+static std::array<int, 3> cells(const VoxelPoint &low, const VoxelPoint &high, double h, int pad) {
+  return {int(std::ceil((high[0] - low[0]) / h)) + 2 * pad,
+          int(std::ceil((high[1] - low[1]) / h)) + 2 * pad,
+          int(std::ceil((high[2] - low[2]) / h)) + 2 * pad};
+}
+
+static Voxels voxelize(const std::vector<Point> &vertices, const std::vector<unsigned> &indices,
+                       const VoxelPoint &low, const VoxelPoint &high, double h, int pad) {
+  const auto n = cells(low, high, h, pad);
+  Voxels v{{low[0] - pad * h, low[1] - pad * h, low[2] - pad * h}, h, n[0], n[1], n[2], {}};
+  v.solid.assign(size_t(v.nx) * v.ny * v.nz, 0);
   for (size_t i = 0; i < indices.size(); i += 3) {
     std::array<VoxelPoint, 3> triangle{voxel_point(vertices[indices[i]]),
                                        voxel_point(vertices[indices[i + 1]]),
@@ -169,17 +186,31 @@ static Json capacity(const std::vector<Point> &vertices, const std::vector<unsig
     for (int axis = 0; axis < 3; ++axis) {
       const double a = std::min({triangle[0][axis], triangle[1][axis], triangle[2][axis]});
       const double b = std::max({triangle[0][axis], triangle[1][axis], triangle[2][axis]});
-      first[axis] = int(std::floor((a - low[axis]) / h - 1e-5)) + 1;
-      last[axis] = int(std::floor((b - low[axis]) / h + 1e-5)) + 1;
+      first[axis] = int(std::floor((a - low[axis]) / h - 1e-5)) + pad;
+      last[axis] = int(std::floor((b - low[axis]) / h + 1e-5)) + pad;
     }
-    for (int z = std::max(1, first[2]); z <= std::min(nz - 2, last[2]); ++z)
-      for (int y = std::max(1, first[1]); y <= std::min(ny - 2, last[1]); ++y)
-        for (int x = std::max(1, first[0]); x <= std::min(nx - 2, last[0]); ++x) {
-          const VoxelPoint center{low[0] + (x - 0.5) * h, low[1] + (y - 0.5) * h, height(z)};
+    for (int z = std::max(pad, first[2]); z <= std::min(v.nz - 1 - pad, last[2]); ++z)
+      for (int y = std::max(pad, first[1]); y <= std::min(v.ny - 1 - pad, last[1]); ++y)
+        for (int x = std::max(pad, first[0]); x <= std::min(v.nx - 1 - pad, last[0]); ++x) {
+          const VoxelPoint center{v.origin[0] + (x + 0.5) * h, v.origin[1] + (y + 0.5) * h,
+                                  v.origin[2] + (z + 0.5) * h};
           if (triangle_box(triangle, center, h * 0.50001))
-            solid[index(x, y, z)] = 1;
+            v.solid[v.index(x, y, z)] = 1;
         }
   }
+  return v;
+}
+
+static Json capacity(const std::vector<Point> &vertices, const std::vector<unsigned> &indices,
+                     unsigned grid) {
+  const auto [low, high] = extent(vertices);
+  const double h = std::max({high[0] - low[0], high[1] - low[1], high[2] - low[2]}) / double(grid);
+  const auto voxels = voxelize(vertices, indices, low, high, h, 1);
+  const int nx = voxels.nx, ny = voxels.ny, nz = voxels.nz;
+  const auto &solid = voxels.solid;
+  std::vector<uint8_t> visited(solid.size(), 0);
+  auto index = [&](int x, int y, int z) { return voxels.index(x, y, z); };
+  auto height = [&](int z) { return low[2] + (double(z) - 0.5) * h; };
   using Cell = std::pair<double, size_t>;
   std::priority_queue<Cell, std::vector<Cell>, std::greater<>> heap;
   for (int z = 0; z < nz; ++z)
@@ -231,6 +262,212 @@ static Json capacity(const std::vector<Point> &vertices, const std::vector<unsig
   return {{"capacity", double(retained) * h * h * h}, {"cavity", std::move(cavity)}};
 }
 
+// Cells within r of a set cell, measured as a cube (separable sliding windows).
+static std::vector<uint8_t> grow(std::vector<uint8_t> cells, const Voxels &v, int r) {
+  std::vector<uint8_t> out(cells.size());
+  const std::array<int, 3> n{v.nx, v.ny, v.nz};
+  const std::array<size_t, 3> stride{1, size_t(v.nx), size_t(v.nx) * v.ny};
+  for (int axis = 0; axis < 3; ++axis) {
+    const int a = (axis + 1) % 3, b = (axis + 2) % 3;
+    for (int j = 0; j < n[b]; ++j)
+      for (int i = 0; i < n[a]; ++i) {
+        const size_t base = size_t(i) * stride[a] + size_t(j) * stride[b];
+        const size_t step = stride[axis];
+        int count = 0;
+        for (int k = 0; k <= std::min(r, n[axis] - 1); ++k)
+          count += cells[base + k * step];
+        for (int k = 0; k < n[axis]; ++k) {
+          out[base + k * step] = count > 0;
+          if (k + r + 1 < n[axis])
+            count += cells[base + (k + r + 1) * step];
+          if (k - r >= 0)
+            count -= cells[base + (k - r) * step];
+        }
+      }
+    cells.swap(out);
+  }
+  return cells;
+}
+
+// Interiors and their openings (S8.4). Writes interior.bin when there are any.
+static Json interiors(const std::vector<Point> &vertices, const std::vector<unsigned> &indices,
+                      const Json &settings, const std::filesystem::path &out) {
+  const double h = settings.at("cell_m").get<double>();
+  const int r = int(std::ceil(settings.at("closing_m").get<double>() / h - 1e-9));
+  const double minimum = settings.at("min_m3").get<double>();
+  const auto [low, high] = extent(vertices);
+  const auto n = cells(low, high, h, r + 1);
+  if (double(n[0]) * n[1] * n[2] > settings.at("cells_max").get<double>())
+    return Json::array();
+  const auto voxels = voxelize(vertices, indices, low, high, h, r + 1);
+  const int nx = voxels.nx, ny = voxels.ny, nz = voxels.nz;
+  const auto &solid = voxels.solid;
+  const auto closed = grow(solid, voxels, r);
+  // The padding is r + 1 deep, so every boundary cell lies outside the closed solid.
+  std::vector<uint8_t> far(solid.size(), 0);
+  std::vector<size_t> queue;
+  for (int z = 0; z < nz; ++z)
+    for (int y = 0; y < ny; ++y)
+      for (int x = 0; x < nx; ++x)
+        if (x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1) {
+          far[voxels.index(x, y, z)] = 1;
+          queue.push_back(voxels.index(x, y, z));
+        }
+  constexpr int faces[6][3] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+  auto coordinates = [&](size_t at) {
+    return std::array<int, 3>{int(at % nx), int((at / nx) % ny), int(at / (size_t(nx) * ny))};
+  };
+  auto inside_grid = [&](int x, int y, int z) {
+    return x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz;
+  };
+  for (size_t head = 0; head < queue.size(); ++head) {
+    const auto [x, y, z] = coordinates(queue[head]);
+    for (const auto &f : faces) {
+      const int a = x + f[0], b = y + f[1], c = z + f[2];
+      if (!inside_grid(a, b, c))
+        continue;
+      const auto next = voxels.index(a, b, c);
+      if (!far[next] && !closed[next]) {
+        far[next] = 1;
+        queue.push_back(next);
+      }
+    }
+  }
+  const auto exterior = grow(std::move(far), voxels, r);
+  std::vector<int32_t> label(solid.size(), 0);
+  for (size_t at = 0; at < solid.size(); ++at)
+    label[at] = solid[at] || exterior[at] ? 0 : -1;
+  Json result = Json::array();
+  std::ofstream file;
+  std::vector<std::byte> bytes;
+  int32_t next_label = 0;
+  for (size_t seed = 0; seed < label.size(); ++seed) {
+    if (label[seed] != -1)
+      continue;
+    const int32_t id = ++next_label;
+    std::vector<size_t> members{seed};
+    label[seed] = id;
+    std::array<int, 3> first = coordinates(seed), last = first;
+    for (size_t head = 0; head < members.size(); ++head) {
+      const auto at = coordinates(members[head]);
+      for (int axis = 0; axis < 3; ++axis) {
+        first[axis] = std::min(first[axis], at[axis]);
+        last[axis] = std::max(last[axis], at[axis]);
+      }
+      for (const auto &f : faces) {
+        const int a = at[0] + f[0], b = at[1] + f[1], c = at[2] + f[2];
+        if (!inside_grid(a, b, c))
+          continue;
+        const auto next = voxels.index(a, b, c);
+        if (label[next] == -1) {
+          label[next] = id;
+          members.push_back(next);
+        }
+      }
+    }
+    const double volume = double(members.size()) * h * h * h;
+    if (volume < minimum)
+      continue;
+    // Openings: cells outside this interior, not solid, that share a face with it,
+    // with the summed outward direction of those faces.
+    std::unordered_map<size_t, std::array<double, 3>> opening;
+    for (auto at : members) {
+      const auto c = coordinates(at);
+      for (const auto &f : faces) {
+        const int a = c[0] + f[0], b = c[1] + f[1], d = c[2] + f[2];
+        const auto next = voxels.index(a, b, d);
+        if (solid[next] || label[next] == id)
+          continue;
+        auto &direction = opening[next];
+        for (int axis = 0; axis < 3; ++axis)
+          direction[axis] += f[axis];
+      }
+    }
+    Json openings = Json::array();
+    // Group in cell order so that the manifest is the same on every bake.
+    std::vector<size_t> starts;
+    for (const auto &entry : opening)
+      starts.push_back(entry.first);
+    std::ranges::sort(starts);
+    std::unordered_set<size_t> grouped;
+    for (const auto start : starts) {
+      if (!grouped.insert(start).second)
+        continue;
+      std::vector<size_t> group{start};
+      std::array<int, 3> lo = coordinates(start), hi = lo;
+      std::array<double, 3> direction{};
+      for (size_t head = 0; head < group.size(); ++head) {
+        const auto c = coordinates(group[head]);
+        const auto &d = opening.at(group[head]);
+        for (int axis = 0; axis < 3; ++axis) {
+          lo[axis] = std::min(lo[axis], c[axis]);
+          hi[axis] = std::max(hi[axis], c[axis]);
+          direction[axis] += d[axis];
+        }
+        for (int dz = -1; dz <= 1; ++dz)
+          for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+              const int a = c[0] + dx, b = c[1] + dy, e = c[2] + dz;
+              if (!inside_grid(a, b, e))
+                continue;
+              const auto next = voxels.index(a, b, e);
+              if (opening.contains(next) && grouped.insert(next).second)
+                group.push_back(next);
+            }
+      }
+      std::array<double, 3> center, half;
+      for (int axis = 0; axis < 3; ++axis) {
+        const double a = voxels.origin[axis] + lo[axis] * h;
+        const double b = voxels.origin[axis] + (hi[axis] + 1) * h;
+        center[axis] = (a + b) / 2;
+        // The surface claims up to one voxel of a hole along each side.
+        half[axis] = (b - a) / 2 + h;
+      }
+      const double length = std::hypot(direction[0], direction[1], direction[2]);
+      std::array<double, 3> normal{};
+      if (length > 1e-9)
+        for (int axis = 0; axis < 3; ++axis)
+          normal[axis] = direction[axis] / length;
+      openings.push_back({{"center", center},
+                          {"radius", std::hypot(half[0], half[1], half[2])},
+                          {"normal", normal}});
+    }
+    // Space with no opening is inside solid material or sealed; nothing in it is seen.
+    if (openings.empty())
+      continue;
+    std::array<double, 3> minimum_corner, maximum_corner;
+    std::array<uint32_t, 3> size;
+    for (int axis = 0; axis < 3; ++axis) {
+      minimum_corner[axis] = voxels.origin[axis] + first[axis] * h;
+      maximum_corner[axis] = voxels.origin[axis] + (last[axis] + 1) * h;
+      size[axis] = uint32_t(last[axis] - first[axis] + 1);
+    }
+    std::vector<uint8_t> bits((size_t(size[0]) * size[1] * size[2] + 7) / 8, 0);
+    for (auto at : members) {
+      const auto c = coordinates(at);
+      const size_t bit = (size_t(c[2] - first[2]) * size[1] + size_t(c[1] - first[1])) * size[0] +
+                         size_t(c[0] - first[0]);
+      bits[bit / 8] |= uint8_t(1u << (bit % 8));
+    }
+    if (!file.is_open()) {
+      file.open(out / "interior.bin", std::ios::binary);
+      file.write("AMBINT01", 8);
+    }
+    const std::array<float, 4> header{float(minimum_corner[0]), float(minimum_corner[1]),
+                                      float(minimum_corner[2]), float(h)};
+    file.write(reinterpret_cast<const char *>(header.data()), sizeof(header));
+    file.write(reinterpret_cast<const char *>(size.data()), sizeof(size));
+    file.write(reinterpret_cast<const char *>(bits.data()), std::streamsize(bits.size()));
+    result.push_back({{"min", minimum_corner},
+                      {"max", maximum_corner},
+                      {"volume", volume},
+                      {"openings", std::move(openings)}});
+  }
+  if (file.is_open() && !file)
+    throw std::runtime_error("Cannot write interior.bin");
+  return result;
+}
+
 static void compile_mesh(const Json &request, const std::filesystem::path &out,
                          unsigned max_points) {
   const auto vertices = request.at("vertices").get<std::vector<Point>>();
@@ -248,10 +485,11 @@ static void compile_mesh(const Json &request, const std::filesystem::path &out,
   const unsigned grid = request.value("capacity_grid", 0u);
   if (grid > 512)
     throw std::runtime_error("Capacity grid too large");
-  const auto liquid =
+  auto measured =
       grid ? capacity(vertices, indices, grid) : Json{{"capacity", 0.0}, {"cavity", nullptr}};
 
   std::filesystem::create_directories(out);
+  measured["interiors"] = interiors(vertices, indices, request.at("interior"), out);
   const auto ratios = request.at("lod_ratios").get<std::array<float, 3>>();
   const float relative_error = request.at("lod_relative_error").get<float>();
   // OCCT duplicates positions at face boundaries. Weld and compact them;
@@ -332,7 +570,7 @@ static void compile_mesh(const Json &request, const std::filesystem::path &out,
             std::streamsize(vertices.size() * sizeof(Point)));
   nav.write(reinterpret_cast<const char *>(lod1.data()),
             std::streamsize(lod1.size() * sizeof(unsigned)));
-  std::ofstream(out / "native-measured.json") << liquid;
+  std::ofstream(out / "native-measured.json") << measured;
 }
 
 #ifdef AMB_BAKE_LIBRARY

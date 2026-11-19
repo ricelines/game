@@ -240,11 +240,17 @@ void extract_native(Space::Native &n, Handle object) {
     if (it->second.own_geometry)
       destroy_rigid(n, it->second.own_geometry->query_body);
     bool nav = navigates(it->second);
+    const auto geometry = it->second.spec.geometry;
+    const bool enclosing = geometry && geometry < n.geometries.size() && n.geometries[geometry] &&
+                           !n.geometries[geometry]->interiors.empty();
     n.bodies.erase(it);
     n.dirty_bounds.push_back(old);
     n.wake(old);
     if (nav)
       n.dirty_navigation(old);
+    // What its interiors held is outside now.
+    if (enclosing)
+      sort_interiors(n, object, old, old);
   }
 }
 
@@ -801,6 +807,7 @@ void Space::Native::changed(Handle object, Bounds old, Bounds current, bool navi
     dirty_navigation(old);
     dirty_navigation(current);
   }
+  sort_interiors(*this, object, old, current);
 }
 void edge(Edges &table, RelationKind kind, Handle from, Handle to, bool added,
           std::vector<RelationChange> &changes) {
@@ -856,6 +863,7 @@ ImportResult import_geometry(Space &space, const GeometrySource &source) {
         throw std::runtime_error("AMBMESH1 index outside vertices");
       geometry->indices.push_back(int(index));
     }
+    geometry->interiors = decode_interiors(source.interiors, source.openings);
     auto &geometries = space.native->geometries;
     geometries.push_back(std::move(geometry));
     return {GeometryId(geometries.size() - 1), {}};
@@ -1308,7 +1316,6 @@ void volumes_at(const Space &space, IdentityRead identity, Vec3 point, VolumeKin
   out.erase(std::unique(out.begin(), out.end()), out.end());
 }
 
-namespace {
 // Reads use Jolt's cached box for rigid bodies instead of re-transforming
 // their shapes; a character's capsule is cheap and its inner body may lag.
 Bounds current_bounds(const Space::Native &n, const Mirror &body) {
@@ -1319,7 +1326,6 @@ Bounds current_bounds(const Space::Native &n, const Mirror &body) {
     }
   return n.world_bounds(body);
 }
-} // namespace
 std::optional<Bounds> bounds(const State &state, IdentityRead identity, Handle object) {
   if (!identity.valid(object))
     return {};
@@ -1392,6 +1398,11 @@ Visibility visibility(const Space &space, IdentityRead identity, Vec3 from, Vec3
 }
 void near(const Space &space, IdentityRead identity, Vec3 point, float radius, QueryFilter filter,
           std::vector<Nearby> &out) {
+  near(space, identity, point, radius, filter, JPH::BroadPhaseLayerFilter{}, out);
+}
+void near(const Space &space, IdentityRead identity, Vec3 point, float radius, QueryFilter filter,
+          const JPH::BroadPhaseLayerFilter &trees, std::vector<Nearby> &out,
+          std::vector<const Mirror *> *buildings) {
   const auto &n = *space.native;
   out.clear();
   class Candidates final : public JPH::CollideShapeBodyCollector {
@@ -1408,7 +1419,7 @@ void near(const Space &space, IdentityRead identity, Vec3 point, float radius, Q
     }
   } candidates(filter.deadline);
   ObjectFilter objects(filter.include_sensors);
-  n.physics.GetBroadPhaseQuery().CollideSphere(jv(point), radius, candidates, {}, objects);
+  n.physics.GetBroadPhaseQuery().CollideSphere(jv(point), radius, candidates, trees, objects);
   for (std::size_t index = 0; index < candidates.bodies.size(); ++index) {
     const auto id = candidates.bodies[index];
     if (index % 64 == 0 && filter.deadline.passed())
@@ -1425,8 +1436,11 @@ void near(const Space &space, IdentityRead identity, Vec3 point, float radius, Q
     Vec3 p{std::clamp(point.x, b.min.x, b.max.x), std::clamp(point.y, b.min.y, b.max.y),
            std::clamp(point.z, b.min.z, b.max.z)};
     auto d = (p - point).length();
-    if (d <= radius)
+    if (d <= radius) {
       out.push_back({h, d, b});
+      if (buildings && building(n, found->second))
+        buildings->push_back(&found->second);
+    }
   }
 }
 double illuminance(const Space &space, IdentityRead identity, Handle receiver, Vec3 point,
@@ -1687,7 +1701,7 @@ namespace {
 // A free character's own update meets static, moving and sensor bodies; the
 // physics system pairs its inner body with neither sensors nor characters.
 class CharacterLayers final : public JPH::ObjectLayerFilter {
-  bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer <= 2; }
+  bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer <= 2 || layer == 5; }
 } const character_layers;
 // Its own update searches every broadphase tree except the other characters.
 class CharacterBroadPhase final : public JPH::BroadPhaseLayerFilter {

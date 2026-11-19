@@ -209,7 +209,8 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
   Scan out;
   space::volumes_at(world, identity, observer.eye, space::VolumeKind::Zone, out.zones);
   std::vector<space::Nearby> nearby;
-  space::near(world, identity, observer.eye, settings.far_m, {observer.body, {}, false}, nearby);
+  space::sight_candidates(world, identity, observer.eye, settings.far_m, {observer.body, {}, false},
+                          nearby);
   struct Candidate {
     space::Nearby nearby;
     Handle object;
@@ -227,7 +228,7 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
       2 * std::tan(settings.far_angular_degrees * std::numbers::pi_v<float> / 360);
   std::vector<Candidate> candidates;
   candidates.reserve(nearby.size());
-  // near() lists each body once, so only roots of assemblies can repeat.
+  // Each body is listed once, so only roots of assemblies can repeat.
   std::unordered_set<std::uint64_t> visited;
   for (const auto &row : nearby) {
     // A lone body (no declared parent part, nothing attached to it) is its own

@@ -14,6 +14,7 @@ struct State;
 #include <set>
 #include <span>
 #include <variant>
+#include <vector>
 
 namespace amber::space {
 using GeometryId = std::uint32_t;
@@ -25,9 +26,18 @@ Vec3 transform_point(Pose, Vec3);
 struct Bounds {
   Vec3 min, max;
 };
+// Where sight can enter an interior (S8.4), in model space.
+struct InteriorOpening {
+  Vec3 center;
+  float radius;
+  Vec3 normal;
+};
 struct GeometrySource {
   std::span<const std::byte> static_jolt, convex_jolt, navigation_mesh;
   Bounds local_bounds;
+  // interior.bin, and each interior's openings from the manifest in the same order.
+  std::span<const std::byte> interiors = {};
+  std::span<const std::vector<InteriorOpening>> openings = {};
 };
 struct ImportResult {
   GeometryId geometry;
@@ -192,6 +202,11 @@ Visibility visibility(const Space &, IdentityRead, Vec3, Vec3, QueryFilter,
                       float minimum_transmission);
 // Objects whose bounds come within radius_m of the point, in no particular order.
 void near(const Space &, IdentityRead, Vec3, float radius_m, QueryFilter, std::vector<Nearby> &);
+// near() for a look (S5.3): a static thing inside an interior is included only
+// when the eye is in that interior or a line from the eye through one of its
+// openings can reach it.
+void sight_candidates(const Space &, IdentityRead, Vec3 eye, float radius_m, QueryFilter,
+                      std::vector<Nearby> &);
 std::optional<Bounds> bounds(const State &, IdentityRead, Handle);
 struct LightSample {
   Handle source;

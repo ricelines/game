@@ -1452,6 +1452,96 @@ void assembly_benchmarks() {
 }
 
 } // namespace
+// A shop's interior keeps its contents out of a look from the street unless a
+// line through the door can reach them (S5.3).
+void interiors_hide_contents_from_outside() {
+  testspace::Scene scene;
+  using testspace::Cuboid;
+  // 8 x 10 m, 3.4 m tall, walls 0.2 m, a door 1.2 m wide in the front (y = -5).
+  std::vector<Cuboid> walls{
+      {{-4, -5, 0}, {4, 5, .2f}},         {{-4, -5, 3.2f}, {4, 5, 3.4f}},
+      {{-4, 4.8f, 0}, {4, 5, 3.4f}},      {{-4, -5, 0}, {-3.8f, 5, 3.4f}},
+      {{3.8f, -5, 0}, {4, 5, 3.4f}},      {{-4, -5, 0}, {-2.6f, -4.8f, 3.4f}},
+      {{-1.4f, -5, 0}, {4, -4.8f, 3.4f}}, {{-2.6f, -5, 2.4f}, {-1.4f, -4.8f, 3.4f}}};
+  auto place = [&](const testspace::Cuboids &shape, Vec3 at, float transmission = 0) {
+    auto imported = sp::import_geometry(scene.space, shape.source());
+    testspace::require(imported.geometry != 0, imported.error.c_str());
+    ObjectInit init;
+    init.model = 1;
+    init.material = 1;
+    init.position = at;
+    init.flags = Static;
+    auto h = create(scene.objects, init);
+    testspace::require(sp::add(scene.space, identity(scene.objects), transforms(scene.objects),
+                               {h,
+                                imported.geometry,
+                                sp::Motion::Static,
+                                {.6f, 0, transmission},
+                                10,
+                                false,
+                                false,
+                                {}})
+                               .status == sp::Status::Ok,
+                       "interior add failed");
+    return h;
+  };
+  testspace::Cuboids shop(walls);
+  shop.enclose({{-3.75f, -4.75f, .25f}, {3.75f, 4.75f, 3.25f}}, .25f,
+               {{{-2, -4.9f, 1.3f}, 1.5f, {0, -1, 0}}});
+  // Placed before the shop, so adding the shop must sort it.
+  auto inside = scene.box({.4f, .4f, .4f}, {-1.5f, 2, .2f});
+  auto building = place(shop, {});
+  auto outside = scene.box({.4f, .4f, .4f}, {6, -8, 0});
+  auto sees = [&](Vec3 eye, Handle thing) {
+    std::vector<sp::Nearby> found;
+    sp::sight_candidates(scene.space, identity(scene.objects), eye, 256, {}, found);
+    return std::ranges::any_of(found, [&](const sp::Nearby &row) { return row.object == thing; });
+  };
+  auto near = [&](Vec3 eye, Handle thing) {
+    std::vector<sp::Nearby> found;
+    sp::near(scene.space, identity(scene.objects), eye, 256, {}, found);
+    return std::ranges::any_of(found, [&](const sp::Nearby &row) { return row.object == thing; });
+  };
+  const Vec3 street{8, -15, 1.6f}, door{-2, -12, 1.6f}, within{0, 0, 1.6f}, behind{0, 12, 1.6f};
+  testspace::require(!sees(street, inside) && near(street, inside) && sees(street, outside),
+                     "a wall hides the shop's contents from the street");
+  testspace::require(sees(street, building), "the shop itself is seen");
+  testspace::require(sees(door, inside), "the door shows what lies in line with it");
+  testspace::require(sees(within, inside) && sees(within, outside), "the eye inside sees all");
+  testspace::require(!sees(behind, inside), "an eye behind the door's plane cannot look in");
+  // Rays and moving bodies still meet what an interior holds.
+  const auto hit = sp::raycast(scene.space, identity(scene.objects), {-1.5f, 2, 3}, {-1.5f, 2, 0},
+                               {building, {}});
+  testspace::require(hit && hit->object == inside, "a ray meets a thing inside");
+  auto falling = scene.box({.3f, .3f, .3f}, {-1.5f, 2, 1.5f}, sp::Motion::Dynamic);
+  for (int i = 0; i < 40; ++i)
+    scene.tick();
+  testspace::require(scene.objects.position[falling.slot()].z > .5f, "a falling thing lands on it");
+  // Carried out of the door, the thing is outside.
+  testspace::require(sp::set_pose(
+                         scene.space, identity(scene.objects), transforms(scene.objects), inside,
+                         {{6, 6, 0},
+                          {}}).status == sp::Status::Ok &&
+                         sees(street, inside),
+                     "a thing moved out is outside");
+  testspace::require(sp::set_pose(
+                         scene.space, identity(scene.objects), transforms(scene.objects), inside,
+                         {{-1.5f, 2, .2f},
+                          {}}).status == sp::Status::Ok &&
+                         !sees(street, inside),
+                     "a thing moved in is inside");
+  // A shop that passes light hides nothing.
+  auto glass = place(shop, {30, 0, 0}, .9f);
+  auto shown = scene.box({.4f, .4f, .4f}, {28.5f, 2, .2f});
+  testspace::require(sees({38, -15, 1.6f}, shown), "glass walls hide nothing");
+  (void)glass;
+  // Without its shop the thing is outside again.
+  std::vector<sp::RelationChange> changes;
+  sp::remove(scene.space, identity(scene.objects), building, parents(scene.objects),
+             space_flags(scene.objects), scene.relations, changes);
+  testspace::require(sees(street, inside), "a removed shop hides nothing");
+}
+
 int main(int argc, char **argv) {
   try {
     if (argc == 2 && std::string_view(argv[1]) == "--assembly-bench") {
@@ -1489,6 +1579,7 @@ int main(int argc, char **argv) {
     movable_physical_assembly();
     nested_nonsolid_assembly();
     assembly_geometry_rebuild();
+    interiors_hide_contents_from_outside();
     benchmarks();
     sensor_benchmark();
     std::cout << "space tests passed\n";

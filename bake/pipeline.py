@@ -198,6 +198,12 @@ def _geometry(shape, output, metadata, config, library, compiled, exact_liquid=N
                 "capacity_grid": capacity_grid,
                 "lod_ratios": config["LOD_RATIOS"],
                 "lod_relative_error": config["LOD_RELATIVE_ERROR"],
+                "interior": {
+                    "cell_m": config["INTERIOR_CELL_M"],
+                    "closing_m": config["INTERIOR_CLOSING_M"],
+                    "min_m3": config["INTERIOR_MIN_M3"],
+                    "cells_max": config["INTERIOR_CELLS_MAX"],
+                },
             },
             output,
             config,
@@ -221,11 +227,15 @@ def _geometry(shape, output, metadata, config, library, compiled, exact_liquid=N
             "lod0.glb",
             "lod1.glb",
             "lod2.glb",
+            "interior.bin",
         ):
-            shutil.copyfile(original / filename, output / filename)
+            if (original / filename).exists():
+                shutil.copyfile(original / filename, output / filename)
         measured["lods"] = [dict(row) for row in lods]
     measured["geometry_hash"] = geometry_hash
-    measured.update(exact_liquid if exact_liquid is not None else native)
+    measured.update(native)
+    if exact_liquid is not None:
+        measured.update(exact_liquid)
     measured["capacity_method"] = "standard_exact" if exact_liquid is not None else "voxel_flood"
     measured["collision"] = {
         "static": "collision.bin",
@@ -416,6 +426,7 @@ def measure(
             "capacity": 0.0,
             "cavity": None,
             "capacity_method": "empty",
+            "interiors": [],
             "supports": [],
             "collision": {"static": None, "dynamic": None, "mesh": None, "jolt": "5.6.0"},
             "lods": [
