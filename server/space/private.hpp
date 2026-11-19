@@ -15,6 +15,7 @@
 #include <Jolt/Physics/Collision/Shape/SubShapeIDPair.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
+#include <cassert>
 #include <condition_variable>
 #include <deque>
 #include <limits>
@@ -76,6 +77,7 @@ struct Geometry {
   Bounds bounds;
   std::vector<Interior> interiors;
 };
+struct Mirror;
 // The object that owns each native body, by Jolt body index, and for a static
 // body the building and room whose interior holds it (S5.3); a stale or unused
 // index owns nothing.
@@ -84,6 +86,9 @@ public:
   struct Row {
     std::uint32_t id = 0;
     Handle owner, building;
+    // The owner's mirror while this is the mirror's own body; null for query,
+    // sensor and unbound bodies.
+    Mirror *mirror = nullptr;
     std::uint32_t room = 0;
     // The body is a building: static, opaque and with interiors; and how many
     // static bodies its interiors hold.
@@ -113,6 +118,16 @@ public:
     if (find(id))
       rows[id.GetIndex()] = {};
   }
+  // Records where a mirror is stored, by its own body. A mirror that takes a
+  // new body binds it; its old body is destroyed or unbound.
+  void bind(Mirror &body);
+  void unbind(JPH::BodyID id) {
+    if (auto *found = row(id))
+      found->mirror = nullptr;
+  }
+  // The mirror whose own body this is, without hashing the owner or reading
+  // the mirror.
+  Mirror *measured(JPH::BodyID id) const;
 
 private:
   std::vector<Row> rows;
@@ -149,6 +164,15 @@ struct Mirror {
   };
   std::optional<OwnGeometry> own_geometry;
 };
+inline void BodyOwners::bind(Mirror &body) {
+  if (auto *found = row(body.body))
+    found->mirror = &body;
+}
+inline Mirror *BodyOwners::measured(JPH::BodyID id) const {
+  const auto *found = row(id);
+  assert(!found || !found->mirror || found->mirror->body == id);
+  return found ? found->mirror : nullptr;
+}
 struct Volume {
   VolumeSpec spec;
   Pose world;

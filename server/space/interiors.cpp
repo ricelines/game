@@ -135,13 +135,13 @@ void sort_one(Space::Native &n, Mirror &body) {
       const auto *other = n.handles.row(id);
       if (!other || !other->encloses || other->owner == body.spec.object)
         continue;
-      const auto found = n.bodies.find(other->owner.bits);
-      if (found == n.bodies.end() || found->second.body != id)
+      const auto *holder = n.handles.measured(id);
+      if (!holder)
         continue;
-      const auto *geometry = building(n, found->second);
+      const auto *geometry = building(n, *holder);
       if (!geometry)
         continue;
-      if (auto room = holding_room(*geometry, found->second.pose, box);
+      if (auto room = holding_room(*geometry, holder->pose, box);
           room && (!best || room->volume < best->volume)) {
         best = room;
         chosen = other->owner;
@@ -150,16 +150,25 @@ void sort_one(Space::Native &n, Mirror &body) {
   }
   place(n, *row, body, chosen, best ? best->index : 0);
 }
+// An opening's sphere as seen from the eye: its direction, distance and the
+// sine and cosine of its angular radius, measured once per look.
+struct Opening {
+  Vec3 center, a;
+  float radius, da, sin_a, cos_a;
+  Opening(Vec3 eye, Vec3 c, float r) : center(c), a(c - eye), radius(r), da(a.length()) {
+    sin_a = da > r ? r / da : 1;
+    cos_a = std::sqrt(1 - sin_a * sin_a);
+  }
+};
 // Can a line from the eye through the opening's sphere reach the thing's sphere?
 // The angle between their centers must be within the sum of their angular radii.
-bool through(Vec3 eye, Vec3 opening, float opening_radius, Vec3 thing, float thing_radius) {
-  const auto a = opening - eye, b = thing - eye;
-  const float da = a.length(), db = b.length();
-  if (da <= opening_radius || db <= thing_radius)
+bool through(Vec3 eye, const Opening &o, Vec3 thing, float thing_radius) {
+  const auto b = thing - eye;
+  const float db = b.length();
+  if (o.da <= o.radius || db <= thing_radius)
     return true;
-  const float sin_a = opening_radius / da, sin_b = thing_radius / db;
-  const float cos_a = std::sqrt(1 - sin_a * sin_a), cos_b = std::sqrt(1 - sin_b * sin_b);
-  return dot(a, b) >= (cos_a * cos_b - sin_a * sin_b) * da * db;
+  const float sin_b = thing_radius / db, cos_b = std::sqrt(1 - sin_b * sin_b);
+  return dot(o.a, b) >= (o.cos_a * cos_b - o.sin_a * sin_b) * o.da * db;
 }
 // The box around the part of the cone from the eye through the opening's sphere
 // that lies between the opening and `far` from the eye.
@@ -299,12 +308,10 @@ void sort_interiors(Space::Native &n, Handle object, Bounds old, Bounds current)
   std::uint32_t held = 0;
   for (auto id : bodies_in(n, around, static_trees)) {
     auto *row = n.handles.row(id);
-    if (!row || row->owner == object)
+    auto *found = n.handles.measured(id);
+    if (!found || row->owner == object)
       continue;
-    const auto found = n.bodies.find(row->owner.bits);
-    if (found == n.bodies.end() || found->second.body != id)
-      continue;
-    auto &body = found->second;
+    auto &body = *found;
     const auto box = n.world_bounds(body);
     if (!within(box, old) && !within(box, current))
       continue;
@@ -334,10 +341,6 @@ void sight_candidates(const Space &space, IdentityRead identity, Vec3 eye, float
   const auto &n = *space.native;
   std::vector<const Mirror *> buildings;
   near(space, identity, eye, radius, filter, outside_trees, out, &buildings);
-  struct Opening {
-    Vec3 center;
-    float radius;
-  };
   std::vector<Opening> usable;
   JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> found;
   // Buildings found inside are searched too: a kiosk in a hall has its own interiors.
@@ -345,7 +348,7 @@ void sight_candidates(const Space &space, IdentityRead identity, Vec3 eye, float
     const auto &enclosing = *buildings[next];
     const auto *geometry = building(n, enclosing);
     // A building that holds nothing has nothing to show.
-    if (const auto *own = n.handles.row(enclosing.body); !own || !own->held)
+    if (const auto *own = n.handles.row(enclosing.body); !geometry || !own || !own->held)
       continue;
     const auto local_eye = relative(enclosing.pose, {eye, {}}).position;
     for (std::uint32_t room = 0; room < geometry->interiors.size(); ++room) {
@@ -368,7 +371,7 @@ void sight_candidates(const Space &space, IdentityRead identity, Vec3 eye, float
           if (dot(local_eye - opening.center, opening.normal) < -opening.radius)
             continue;
           const auto center = compose(enclosing.pose, {opening.center, {}}).position;
-          usable.push_back({center, opening.radius});
+          usable.emplace_back(eye, center, opening.radius);
           const auto box = (center - eye).length() <= opening.radius
                                ? room_box
                                : intersect(room_box, cone_box(eye, center, opening.radius,
@@ -402,15 +405,14 @@ void sight_candidates(const Space &space, IdentityRead identity, Vec3 eye, float
         if (!within) {
           const auto center = (b.min + b.max) * .5f;
           const float reach = (b.max - b.min).length() * .5f;
-          if (std::ranges::none_of(usable, [&](const Opening &o) {
-                return through(eye, o.center, o.radius, center, reach);
-              }))
+          if (std::ranges::none_of(
+                  usable, [&](const Opening &o) { return through(eye, o, center, reach); }))
             continue;
         }
         out.push_back({h, d, b});
         if (row->encloses)
-          if (const auto inner = n.bodies.find(h.bits); inner != n.bodies.end())
-            buildings.push_back(&inner->second);
+          if (const auto *inner = n.handles.measured(id))
+            buildings.push_back(inner);
       }
     }
   }

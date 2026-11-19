@@ -1013,6 +1013,7 @@ OperationResult add(Space &space, IdentityRead identity, TransformRead transform
     n.character_handles.insert(spec.object.bits);
   auto [it, inserted] = n.bodies.emplace(spec.object.bits, std::move(body));
   (void)inserted;
+  n.handles.bind(it->second);
   // Rebalance bulk-loaded broadphase trees at doubling intervals: total build
   // work is linear while spatial queries during loading retain a shallow tree.
   if (std::has_single_bit(n.bodies.size()))
@@ -1053,6 +1054,7 @@ OperationResult update_motion(Space::Native &n, Mirror &body, Motion motion) {
   body.spec.motion = motion;
   body.kinematic_start.reset();
   n.handles.set(id, body.spec.object);
+  n.handles.bind(body);
   return {Status::Ok, {}};
 }
 OperationResult set_surface(Space &space, IdentityRead identity, Handle object, Surface surface) {
@@ -1435,22 +1437,29 @@ void near(const Space &space, IdentityRead identity, Vec3 point, float radius, Q
     const auto id = candidates.bodies[index];
     if (index % 64 == 0 && filter.deadline.passed())
       break;
-    const auto h = n.handles.find(id);
-    if (!h || !identity.valid(h) || h == filter.ignore_a || h == filter.ignore_b ||
+    // An object with several native bodies is measured once, by its own body.
+    const auto *row = n.handles.row(id);
+    if (!row || !row->mirror)
+      continue;
+    const auto h = row->owner;
+    if (!identity.valid(h) || h == filter.ignore_a || h == filter.ignore_b ||
         std::ranges::find(filter.ignore, h) != filter.ignore.end())
       continue;
-    // An object with several native bodies is measured once, by its own body.
-    auto found = n.bodies.find(h.bits);
-    if (found == n.bodies.end() || found->second.body != id)
-      continue;
-    auto b = current_bounds(n, found->second);
+    // The broadphase already holds a rigid body's box; a character's (layer 3)
+    // comes from its pose.
+    Bounds b;
+    const auto *rigid = n.physics.GetBodyLockInterfaceNoLock().TryGetBody(id);
+    if (rigid && rigid->GetObjectLayer() != 3)
+      b = {av(rigid->GetWorldSpaceBounds().mMin), av(rigid->GetWorldSpaceBounds().mMax)};
+    else
+      b = n.world_bounds(*row->mirror);
     Vec3 p{std::clamp(point.x, b.min.x, b.max.x), std::clamp(point.y, b.min.y, b.max.y),
            std::clamp(point.z, b.min.z, b.max.z)};
     auto d = (p - point).length();
     if (d <= radius) {
       out.push_back({h, d, b});
-      if (buildings && building(n, found->second))
-        buildings->push_back(&found->second);
+      if (buildings && row->encloses)
+        buildings->push_back(row->mirror);
     }
   }
 }

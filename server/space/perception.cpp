@@ -255,22 +255,23 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
       continue;
     candidates.push_back({row, object, bounds, dist, angular});
   }
-  std::sort(candidates.begin(), candidates.end(), [&](const auto &a, const auto &b) {
-    const bool near_a = a.nearby.distance_m <= settings.sight_m;
-    const bool near_b = b.nearby.distance_m <= settings.sight_m;
-    if (near_a != near_b)
-      return near_a;
-    if (!near_a && a.angular_size != b.angular_size)
-      return a.angular_size > b.angular_size;
-    return a.nearby.distance_m == b.nearby.distance_m ? a.nearby.object < b.nearby.object
-                                                      : a.nearby.distance_m < b.nearby.distance_m;
-  });
+  // Whether x comes after y: near before far, then nearer, or larger when far.
+  const auto after = [&](const Candidate &x, const Candidate &y) {
+    const bool near_x = x.nearby.distance_m <= settings.sight_m;
+    const bool near_y = y.nearby.distance_m <= settings.sight_m;
+    if (near_x != near_y)
+      return near_y;
+    if (!near_y && x.angular_size != y.angular_size)
+      return y.angular_size > x.angular_size;
+    return x.nearby.distance_m == y.nearby.distance_m ? y.nearby.object < x.nearby.object
+                                                      : y.nearby.distance_m < x.nearby.distance_m;
+  };
   std::vector<space::LightSample> samples, eye_samples;
   bool eye_samples_ready = false;
   std::vector<Handle> ignore, zones;
   space::Visibility visible;
   auto limit = requested ? requested : settings.things_max;
-  for (const auto &candidate : candidates) {
+  const auto consider = [&](const Candidate &candidate) {
     auto object = candidate.object;
     auto b = candidate.bounds;
     auto center = (b.min + b.max) * .5f;
@@ -278,7 +279,7 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
     bool is_held = object == held;
     bool near = dist <= settings.sight_m || is_held;
     if ((near && out.things.size() >= limit) || (!near && out.far.size() >= settings.far_max))
-      continue;
+      return;
     auto size = b.max - b.min;
     bool large = candidate.angular_size >= large_ratio;
     bool moving = speed(object) >= settings.moving_m_s;
@@ -295,7 +296,7 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
         }
     }
     if (!near && !large && !moving && !bright)
-      continue;
+      return;
     ignore.clear();
     descendants(parts, object, ignore);
     ignore.push_back(observer.body);
@@ -314,7 +315,7 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
           break;
       }
     if (!visible.clear)
-      continue;
+      return;
     zones.clear();
     space::volumes_at(world, identity, center, space::VolumeKind::Zone, zones);
     light_samples(lights, identity, center, samples);
@@ -333,7 +334,21 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
               : moving ? Seen::Salience::Moving
                        : Seen::Salience::Bright};
     (near ? out.things : out.far).push_back(std::move(seen));
-  }
+  };
+  // Near things are visited nearest first, then far ones largest first, each
+  // until its list is full; a heap orders only as many as are visited.
+  const auto split = std::partition(candidates.begin(), candidates.end(), [&](const auto &c) {
+    return c.nearby.distance_m <= settings.sight_m || c.object == held;
+  });
+  const auto visit = [&](auto first, auto last, const std::vector<Seen> &list, std::size_t full) {
+    std::make_heap(first, last, after);
+    for (; first != last && list.size() < full; --last) {
+      std::pop_heap(first, last, after);
+      consider(*(last - 1));
+    }
+  };
+  visit(candidates.begin(), split, out.things, limit);
+  visit(split, candidates.end(), out.far, settings.far_max);
   if (held && identity.valid(held) &&
       std::none_of(out.things.begin(), out.things.end(),
                    [&](const Seen &s) { return s.object == held; })) {
