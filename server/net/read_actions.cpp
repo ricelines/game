@@ -53,17 +53,17 @@ Json action_record(const catalog::State &catalog_state, const react::State &reac
     if (!input.optional)
       args[input.name] = example_value(input.type);
   }
-  Json example = {{"action", term.name}, {"args", args}};
+  Json example = {{"action", term.name}, {"args", std::move(args)}};
   if (target && resolved.route != react::Route::World)
     example["target"] = to_string(target);
   Json result = {{"name", term.name},
                  {"id", term.id},
                  {"description", term.description},
-                 {"inputs", inputs},
+                 {"inputs", std::move(inputs)},
                  {"right", resolved.right},
                  {"reach", resolved.reach},
                  {"signature", react::action_signature(terms, native, id)},
-                 {"example", example}};
+                 {"example", std::move(example)}};
   if (declaration != native.rows.end() && !declaration->second.inputs_schema.empty()) {
     result.erase("inputs");
     result["inputs_schema"] = declaration->second.inputs_schema;

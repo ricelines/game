@@ -188,8 +188,8 @@ struct Hit {
   Vec3 position;
 };
 struct Visibility {
-  bool clear;
-  float transmission;
+  bool clear = true;
+  float transmission = 1;
   std::vector<Handle> through;
 };
 struct Nearby {
@@ -198,8 +198,9 @@ struct Nearby {
   Bounds world_bounds;
 };
 std::optional<Hit> raycast(const Space &, IdentityRead, Vec3, Vec3, QueryFilter);
-Visibility visibility(const Space &, IdentityRead, Vec3, Vec3, QueryFilter,
-                      float minimum_transmission);
+// Writes into out, reusing its storage.
+void visibility(const Space &, IdentityRead, Vec3, Vec3, QueryFilter, float minimum_transmission,
+                Visibility &out);
 // Objects whose bounds come within radius_m of the point, in no particular order.
 void near(const Space &, IdentityRead, Vec3, float radius_m, QueryFilter, std::vector<Nearby> &);
 // near() for a look (S5.3): a static thing inside an interior is included only
@@ -305,7 +306,8 @@ struct Tile {
 };
 struct NavigationInstall {
   std::uint64_t revision;
-  std::vector<Tile> installed, pending;
+  std::vector<Tile> installed;
+  bool pending = false;
   std::vector<std::string> errors;
 };
 NavigationInstall install_ready_navigation(Space &);

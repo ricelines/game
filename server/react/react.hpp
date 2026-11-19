@@ -88,9 +88,16 @@ struct Term {
   std::string distinction;
 };
 
+// Lets a script's term name be looked up without copying it into a std::string.
+struct TermNameHash {
+  using is_transparent = void;
+  std::size_t operator()(std::string_view name) const {
+    return std::hash<std::string_view>{}(name);
+  }
+};
 struct Terms {
   std::vector<Term> rows{Term{}};
-  std::unordered_map<std::string, TermId> by_name;
+  std::unordered_map<std::string, TermId, TermNameHash, std::equal_to<>> by_name;
 };
 
 using Values = std::map<TermId, Value>;
@@ -524,6 +531,8 @@ struct NativeDeclaration {
   nlohmann::json inputs_schema = nlohmann::json::object();
   NativeOperation operation;
   std::string space{};
+  // Formatted once from the immutable schema; looks and action lists repeat it.
+  std::string signature{};
 };
 struct NativeActions {
   std::unordered_map<TermId, NativeDeclaration> rows;
@@ -738,6 +747,7 @@ bool collides(const NativeActions &, const react::ScriptDeclaration &);
 std::vector<ArgumentError> validate_arguments(const react::Terms &, const react::Term &,
                                               const EventPayload &);
 std::string format_unit(const std::array<std::int8_t, 8> &dimensions);
+std::string native_signature(const Term &action, const nlohmann::json &inputs_schema);
 std::string action_signature(const react::Terms &, const NativeActions &, TermId action);
 
 struct State {

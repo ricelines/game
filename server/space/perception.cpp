@@ -1,5 +1,8 @@
+#include <Jolt/Jolt.h>
+
 #include "space.hpp"
 
+#include <Jolt/Core/UnorderedSet.h>
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -228,8 +231,8 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
       2 * std::tan(settings.far_angular_degrees * std::numbers::pi_v<float> / 360);
   std::vector<Candidate> candidates;
   candidates.reserve(nearby.size());
-  // Each body is listed once, so only roots of assemblies can repeat.
-  std::unordered_set<std::uint64_t> visited;
+  // near() lists each body once, so only roots of assemblies can repeat.
+  JPH::UnorderedSet<std::uint64_t> visited;
   for (const auto &row : nearby) {
     // A lone body (no declared parent part, nothing attached to it) is its own
     // root, and its bounds are the box near() already measured.
@@ -265,6 +268,7 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
   std::vector<space::LightSample> samples, eye_samples;
   bool eye_samples_ready = false;
   std::vector<Handle> ignore, zones;
+  space::Visibility visible;
   auto limit = requested ? requested : settings.things_max;
   for (const auto &candidate : candidates) {
     auto object = candidate.object;
@@ -299,11 +303,13 @@ Scan scan(const amber::ObjectState &objects_state, const Observer &observer, Han
                                Vec3{b.max.x, center.y, b.min.z + size.z * .25f},
                                Vec3{b.min.x, center.y, b.min.z + size.z * .75f},
                                Vec3{b.max.x, center.y, b.min.z + size.z * .75f}};
-    space::Visibility visible{is_held, 1, {}};
+    visible.clear = is_held;
+    visible.transmission = 1;
+    visible.through.clear();
     if (!is_held)
       for (auto p : points) {
-        visible =
-            space::visibility(world, identity, observer.eye, p, {{}, {}, false, ignore}, .0001f);
+        space::visibility(world, identity, observer.eye, p, {{}, {}, false, ignore}, .0001f,
+                          visible);
         if (visible.clear)
           break;
       }

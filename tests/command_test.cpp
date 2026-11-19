@@ -177,19 +177,22 @@ void signatures_follow_authored_units_and_native_schemas() {
   require(react::action_signature(f.terms, f.native, 1) ==
               "invented.turn(amount: number [kg], note?: string)",
           "authored signature lost registered units or optional input");
-  react::NativeDeclaration native;
-  native.action = 1;
-  native.inputs_schema = nlohmann::json::parse(R"({
+  const auto schema = nlohmann::json::parse(R"({
     "type":"object", "required":["amount"], "properties":{
       "amount":{"type":"number","unit":"kg"}, "note":{"type":"string"},
       "choices":{"type":"array","items":{"type":"string"}},
       "limit":{"oneOf":[{"type":"integer"},{"type":"null"}]}
     }})");
-  f.native.rows[1] = native;
-  require(react::action_signature(f.terms, f.native, 1) ==
+  require(react::native_signature(f.terms.rows[1], schema) ==
               "invented.turn(amount: number [kg], choices?: array<string>, limit?: integer|null, "
               "note?: string)",
           "native one-line signature differs from its actual structured schema");
+  react::NativeDeclaration native;
+  native.action = 1;
+  native.signature = "invented.turn(declared)";
+  f.native.rows[1] = native;
+  require(react::action_signature(f.terms, f.native, 1) == "invented.turn(declared)",
+          "a native action's listed signature is not the one formatted at declaration");
   require(react::format_unit({2, 1, -2, 0, 0, 0, 0, 0}) == "m^2*kg*s^-2" &&
               react::format_unit({}) == "1",
           "shared SI formatting changed registry dimensions");

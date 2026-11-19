@@ -37,6 +37,7 @@ std::string schema_type(const Json &schema) {
   return type == "array" && schema.contains("items") ? "array<" + schema_type(schema["items"]) + ">"
                                                      : type;
 }
+} // namespace
 std::string native_signature(const react::Term &action, const Json &schema) {
   if (!schema.contains("properties"))
     return action.name + "()";
@@ -58,7 +59,6 @@ std::string native_signature(const react::Term &action, const Json &schema) {
   }
   return action.name + "(" + joined(inputs, ", ") + ")";
 }
-} // namespace
 std::string format_unit(const std::array<std::int8_t, 8> &dimensions) {
   constexpr const char *bases[]{"m", "kg", "s", "A", "K", "mol", "cd", "u7"};
   std::string result;
@@ -75,7 +75,7 @@ std::string format_unit(const std::array<std::int8_t, 8> &dimensions) {
 std::string action_signature(const react::Terms &terms, const NativeActions &native, TermId id) {
   const auto &action = terms.rows.at(id);
   if (const auto found = native.rows.find(id); found != native.rows.end())
-    return native_signature(action, found->second.inputs_schema);
+    return found->second.signature;
   constexpr const char *types[]{"number", "integer", "boolean", "handle",
                                 "vector", "string",  "term"};
   std::vector<std::string> inputs;

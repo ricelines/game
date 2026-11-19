@@ -115,10 +115,19 @@ std::vector<PreparedThing> describe_things(const catalog::State &catalog_state,
                                            const react::State &react_state,
                                            const react::ValueRead &values,
                                            std::span<const observe::Seen> seen,
-                                           const step::Clock &clock) {
+                                           const step::Clock &clock, bool far) {
   std::vector<PreparedThing> result;
   result.reserve(seen.size());
   for (const auto &thing : seen) {
+    // A far row names its thing and nothing else.
+    if (far) {
+      ObjectDescription description;
+      description.object = thing.object;
+      description.says.name =
+          object_text(catalog_state, thing.object, values.identity.model[thing.object.slot()]).name;
+      result.push_back({thing, std::move(description)});
+      continue;
+    }
     // A look describes what is seen; values and elaborated details are inspect's.
     auto description = describe_object(thing.object, values.identity, catalog_state, values, {},
                                        clock.step, clock.hz);
@@ -170,8 +179,8 @@ net::Reply read_look(const amber::catalog::State &catalog_state,
     const auto things = describe_things(
         catalog_state, react_state, values,
         std::span<const observe::Seen>(scan.things).first(std::min(limit, scan.things.size())),
-        clock);
-    const auto far = describe_things(catalog_state, react_state, values, scan.far, clock);
+        clock, false);
+    const auto far = describe_things(catalog_state, react_state, values, scan.far, clock, true);
     const auto body_actions =
         object_actions(catalog_state.models, catalog_state.scripts, react_state.installations,
                        react_state.native_declarations, values, body);

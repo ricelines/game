@@ -251,7 +251,7 @@ struct Scene {
     for (;;) {
       auto status = sp::install_ready_navigation(space);
       require(status.errors.empty(), status.errors.empty() ? "" : status.errors.front().c_str());
-      if (status.pending.empty())
+      if (!status.pending)
         break;
       require(std::chrono::steady_clock::now() - start < std::chrono::seconds(10),
               "navigation worker timeout");

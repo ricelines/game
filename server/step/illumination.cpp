@@ -261,12 +261,12 @@ void sample_illuminance(observe::LightSubscriptions &points, const space::Space 
                         const observe::ZoneAmbients &ambients,
                         react::RuntimeMeasurements &measurements, double world_lux,
                         react::DeferredEffects &effects) {
+  std::vector<Handle> zones;
+  std::vector<space::LightSample> samples;
   for (const auto &point : observe::take_dirty(points)) {
     if (!identity.valid(point.subject))
       continue;
-    std::vector<Handle> zones;
     space::volumes_at(world, identity, point.position, space::VolumeKind::Zone, zones);
-    std::vector<space::LightSample> samples;
     observe::light_samples(lights, identity, point.position, samples);
     const auto answer =
         observe::illuminate(world, identity, point.subject, point.position,

@@ -413,8 +413,9 @@ TermId term_arg(lua_State *L, int index, const Terms &terms) {
     if (id > 0 && id < terms.rows.size())
       return id;
   } else if (lua_type(L, index) == LUA_TSTRING) {
-    const auto *name = lua_tostring(L, index);
-    auto it = terms.by_name.find(name);
+    std::size_t size = 0;
+    const auto *name = lua_tolstring(L, index, &size);
+    auto it = terms.by_name.find(std::string_view(name, size));
     if (it != terms.by_name.end())
       return it->second;
   }

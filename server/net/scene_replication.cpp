@@ -30,6 +30,12 @@ bool process(const react::Processes &processes, Handle h, std::span<const TermId
       }
   return false;
 }
+void queue(ReplicationIndex &index, std::uint64_t bits) {
+  if (auto row = index.rows.find(bits); row != index.rows.end() && !row->second.queued) {
+    row->second.queued = true;
+    index.dirty.push_back(bits);
+  }
+}
 void process_membership(ReplicationIndex &index, Handle h, bool active) {
   auto &row = index.rows.at(h.bits);
   if (row.process)
@@ -64,7 +70,8 @@ void interest_count(ReplicationIndex &index, net::Cell cell, int change) {
     if (index.viewers[cell]++ != 0)
       return;
     if (auto members = index.cells.find(cell); members != index.cells.end())
-      index.dirty.insert(members->second.begin(), members->second.end());
+      for (auto bits : members->second)
+        queue(index, bits);
     if (auto running = index.process_cells.find(cell); running != index.process_cells.end())
       index.active_processes.insert(running->second.begin(), running->second.end());
   } else {
@@ -73,7 +80,8 @@ void interest_count(ReplicationIndex &index, net::Cell cell, int change) {
       return;
     index.viewers.erase(count);
     if (auto members = index.cells.find(cell); members != index.cells.end())
-      index.dirty.insert(members->second.begin(), members->second.end());
+      for (auto bits : members->second)
+        queue(index, bits);
     if (auto running = index.process_cells.find(cell); running != index.process_cells.end())
       for (auto h : running->second)
         index.active_processes.erase(h);
@@ -99,7 +107,7 @@ void register_replication(ReplicationIndex &index, Handle h, IdentityRead identi
   }
   index.rows[h.bits] = {effective.hash, cell, false, published, {}};
   index.cells[cell].insert(h.bits);
-  index.dirty.insert(h.bits);
+  queue(index, h.bits);
   process_membership(index, h, process(values.processes, h, binding.replicated));
 }
 void moved(ReplicationIndex &index, Handle h, TransformRead transforms) {
@@ -118,7 +126,7 @@ void moved(ReplicationIndex &index, Handle h, TransformRead transforms) {
     index.cells[cell].insert(h.bits);
     process_membership(index, h, was_process);
   }
-  index.dirty.insert(h.bits);
+  queue(index, h.bits);
 }
 void value_changed(ReplicationIndex &index, Handle h, TermId term,
                    const react::Processes &processes) {
@@ -129,11 +137,10 @@ void value_changed(ReplicationIndex &index, Handle h, TermId term,
   if (std::ranges::find(terms, term) == terms.end())
     return;
   process_membership(index, h, process(processes, h, terms));
-  index.dirty.insert(h.bits);
+  queue(index, h.bits);
 }
 void changed(ReplicationIndex &index, Handle h) {
-  if (index.rows.contains(h.bits))
-    index.dirty.insert(h.bits);
+  queue(index, h.bits);
 }
 void retire_replication(ReplicationIndex &index, Handle h) {
   auto it = index.rows.find(h.bits);
@@ -143,8 +150,9 @@ void retire_replication(ReplicationIndex &index, Handle h) {
   erase_member(index.cells, it->second.cell, h.bits);
   if (it->second.published)
     index.removed.insert(h.bits);
+  if (it->second.queued)
+    std::erase(index.dirty, h.bits);
   index.rows.erase(it);
-  index.dirty.erase(h.bits);
 }
 void view_interest(ReplicationIndex &index, net::SessionId viewer, Vec3 position) {
   auto &old = index.interests[viewer];
@@ -169,7 +177,7 @@ void remove_view_interest(ReplicationIndex &index, net::SessionId viewer) {
 net::Publication publication(ReplicationIndex &index, IdentityRead identity,
                              TransformRead transforms, const react::ValueRead &values, Step now,
                              double hz) {
-  std::vector<std::uint64_t> due(index.dirty.begin(), index.dirty.end());
+  auto due = index.dirty;
   for (auto h : index.active_processes)
     if (index.rows.at(h).sampled != now)
       due.push_back(h);
@@ -181,6 +189,7 @@ net::Publication publication(ReplicationIndex &index, IdentityRead identity,
     if (it == index.rows.end())
       continue;
     auto &row = it->second;
+    row.queued = false;
     if (!index.viewers.contains(row.cell)) {
       if (row.published)
         index.removed.insert(bits);

@@ -274,7 +274,7 @@ void Space::Native::dirty_navigation(Bounds b) {
 }
 NavigationInstall install_ready_navigation(Space &space) {
   auto &n = *space.native;
-  NavigationInstall output{n.revision, {}, {}, {}};
+  NavigationInstall output{n.revision, {}, false, {}};
   for (;;) {
     NavResult result;
     {
@@ -317,8 +317,8 @@ NavigationInstall install_ready_navigation(Space &space) {
         body.route_dirty = true;
     }
   }
+  output.pending = !n.dirty_tiles.empty();
   for (const auto &[tile, revision] : n.dirty_tiles) {
-    output.pending.push_back(tile);
     if (n.scheduled_tiles.contains(tile))
       continue;
     NavJob job{tile, revision, {}};

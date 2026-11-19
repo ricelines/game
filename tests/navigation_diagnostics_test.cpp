@@ -36,7 +36,7 @@ void actual_stairs_rebuild_and_delivery() {
   st::NavigationRequests binding;
   queue(scene, binding, built, builder);
   const auto pending = sp::install_ready_navigation(scene.space);
-  require(!pending.pending.empty(), "fixture did not have unfinished navigation tiles");
+  require(pending.pending, "fixture did not have unfinished navigation tiles");
   require(publish(scene, binding, pending).empty() && binding.rows.size() == 1,
           "unfinished tiles published or discarded a diagnostic");
   scene.wait_navigation();

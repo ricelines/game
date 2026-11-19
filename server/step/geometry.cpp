@@ -290,7 +290,7 @@ initialize_physics(amber::step::State &step_state, const amber::catalog::State &
     const auto navigation = space::install_ready_navigation(space);
     for (const auto &error : navigation.errors)
       std::cerr << "navigation: " << error << '\n';
-    if (navigation.pending.empty())
+    if (!navigation.pending)
       break;
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
