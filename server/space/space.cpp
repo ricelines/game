@@ -312,13 +312,12 @@ class SightRays final : public JPH::CastRayCollector {
   float minimum;
 
 public:
-  struct Intersection {
-    Handle object;
-    float fraction, transmission;
-  };
-  std::vector<Intersection> hits;
-  SightRays(const Space::Native &state, IdentityRead ids, RunDeadline until, float threshold)
-      : n(state), identity(ids), deadline(until), minimum(threshold) {}
+  std::vector<Space::Native::SightHit> &hits;
+  SightRays(const Space::Native &state, IdentityRead ids, RunDeadline until, float threshold,
+            std::vector<Space::Native::SightHit> &out)
+      : n(state), identity(ids), deadline(until), minimum(threshold), hits(out) {
+    hits.clear();
+  }
   void AddHit(const JPH::RayCastResult &hit) override {
     if (deadline.passed()) {
       ForceEarlyOut();
@@ -349,11 +348,17 @@ void erase_value(SparseColumn<std::vector<Handle>> &column, Handle key, Handle v
 }
 void set_out(Edges &table, RelationKind kind, Handle from, std::span<const Handle> wanted,
              std::vector<RelationChange> &changes) {
-  auto *current = table.out.get(from.slot());
-  auto old = current ? *current : std::vector<Handle>{};
-  for (auto target : old)
-    if (std::find(wanted.begin(), wanted.end(), target) == wanted.end())
-      edge(table, kind, from, target, false, changes);
+  const auto leaving = [&](Handle target) {
+    return std::find(wanted.begin(), wanted.end(), target) == wanted.end();
+  };
+  // edge() edits the stored list, so removals walk a copy, made only when one is due.
+  if (const auto *current = table.out.get(from.slot());
+      current && std::ranges::any_of(*current, leaving)) {
+    const auto old = *current;
+    for (auto target : old)
+      if (leaving(target))
+        edge(table, kind, from, target, false, changes);
+  }
   for (auto target : wanted)
     edge(table, kind, from, target, true, changes);
 }
@@ -387,7 +392,9 @@ public:
     return l != 2 && l != 4 && (characters || l != 3);
   }
 };
-std::vector<Handle> overlapping_zones(Space::Native &n, IdentityRead identity, const Mirror &body) {
+void overlapping_zones(Space::Native &n, IdentityRead identity, const Mirror &body,
+                       std::vector<Handle> &zones) {
+  zones.clear();
   class Sensors final : public JPH::ObjectLayerFilter {
     bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer == 2; }
   } sensors;
@@ -399,7 +406,6 @@ std::vector<Handle> overlapping_zones(Space::Native &n, IdentityRead identity, c
   const auto box = shape->GetWorldSpaceBounds(transform, JPH::Vec3::sReplicate(1));
   JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> candidates;
   n.physics.GetBroadPhaseQuery().CollideAABox(box, candidates, sensor_tree, sensors);
-  std::vector<Handle> zones;
   for (const auto id : candidates.mHits) {
     const auto *volume = volume_of(n, id);
     if (!volume || volume->spec.kind != VolumeKind::Zone ||
@@ -430,7 +436,6 @@ std::vector<Handle> overlapping_zones(Space::Native &n, IdentityRead identity, c
   }
   std::sort(zones.begin(), zones.end());
   zones.erase(std::unique(zones.begin(), zones.end()), zones.end());
-  return zones;
 }
 void membership(Space &space, IdentityRead identity, ParentWrite parents,
                 PhysicalRelations &relations, std::vector<RelationChange> &changes, Step now,
@@ -440,6 +445,7 @@ void membership(Space &space, IdentityRead identity, ParentWrite parents,
     if (identity.valid(change.from) && identity.valid(change.to))
       edge(relations.in_zone, RelationKind::InZone, change.from, change.to, change.added, changes);
   n.zone_changes.clear();
+  std::vector<Handle> zones, containers, previous;
   for (auto bits : n.dirty_objects) {
     Handle object{bits};
     if (!identity.valid(object))
@@ -453,8 +459,8 @@ void membership(Space &space, IdentityRead identity, ParentWrite parents,
     if (reconcile) {
       // New/rebuilt/explicitly relocated static geometry has no historical
       // sensor contacts. Ordinary motion uses the contact changes above.
-      set_out(relations.in_zone, RelationKind::InZone, object, overlapping_zones(n, identity, body),
-              changes);
+      overlapping_zones(n, identity, body, zones);
+      set_out(relations.in_zone, RelationKind::InZone, object, zones, changes);
       predicted.reconcile_zones = false;
     }
     if (!predicted.containers_dirty)
@@ -475,7 +481,6 @@ void membership(Space &space, IdentityRead identity, ParentWrite parents,
           n.settings.contact_slop_m * n.settings.contact_slop_m)
         continue;
     }
-    std::vector<Handle> containers;
     volumes_at(space, identity, center, VolumeKind::Container, containers);
     std::erase(containers, object);
     float smallest = INFINITY;
@@ -490,8 +495,10 @@ void membership(Space &space, IdentityRead identity, ParentWrite parents,
         immediate = container;
       }
     }
-    auto *prior = relations.contains.in.get(object.slot());
-    const auto previous = prior ? *prior : std::vector<Handle>{};
+    // edge() edits the stored list, so compare against a copy of it.
+    previous.clear();
+    if (const auto *prior = relations.contains.in.get(object.slot()))
+      previous.assign(prior->begin(), prior->end());
     for (auto container : previous)
       if (std::find(containers.begin(), containers.end(), container) == containers.end())
         edge(relations.contains, RelationKind::Contains, container, object, false, changes);
@@ -1364,41 +1371,45 @@ std::optional<Hit> raycast(const Space &space, IdentityRead identity, Vec3 from,
   }
   return {};
 }
-Visibility visibility(const Space &space, IdentityRead identity, Vec3 from, Vec3 to,
-                      QueryFilter filter, float minimum) {
-  const auto &n = *space.native;
-  SightRays collector(n, identity, filter.deadline, minimum);
+void visibility(const Space &space, IdentityRead identity, Vec3 from, Vec3 to, QueryFilter filter,
+                float minimum, Visibility &out) {
+  auto &n = *space.native;
+  SightRays collector(n, identity, filter.deadline, minimum, n.sight_hits);
   ObjectFilter objects(filter.include_sensors);
   BodyFilter bodies(n, filter, true);
   n.physics.GetNarrowPhaseQueryNoLock().CastRay({jv(from), jv(to - from)}, JPH::RayCastSettings{},
                                                 collector, {}, objects, bodies);
   std::sort(collector.hits.begin(), collector.hits.end(),
             [](const auto &a, const auto &b) { return a.fraction < b.fraction; });
-  Visibility result{true, 1, {}};
+  out.clear = true;
+  out.transmission = 1;
+  out.through.clear();
   for (const auto &hit : collector.hits) {
     if (filter.deadline.passed())
       break;
     // A ray crosses few objects, so a scan of those already counted is cheapest.
-    if (std::ranges::find(result.through, hit.object) == result.through.end()) {
-      result.transmission *= hit.transmission;
-      result.through.push_back(hit.object);
-      if (result.transmission < minimum) {
-        result.clear = false;
+    if (std::ranges::find(out.through, hit.object) == out.through.end()) {
+      out.transmission *= hit.transmission;
+      out.through.push_back(hit.object);
+      if (out.transmission < minimum) {
+        out.clear = false;
         break;
       }
     }
   }
-  return result;
 }
 void near(const Space &space, IdentityRead identity, Vec3 point, float radius, QueryFilter filter,
           std::vector<Nearby> &out) {
-  const auto &n = *space.native;
+  auto &n = *space.native;
   out.clear();
   class Candidates final : public JPH::CollideShapeBodyCollector {
   public:
-    std::vector<JPH::BodyID> bodies;
+    std::vector<JPH::BodyID> &bodies;
     RunDeadline deadline;
-    explicit Candidates(RunDeadline until) : deadline(until) {}
+    Candidates(RunDeadline until, std::vector<JPH::BodyID> &scratch)
+        : bodies(scratch), deadline(until) {
+      bodies.clear();
+    }
     void AddHit(const JPH::BodyID &id) override {
       // Reading the clock per body costs more than the body; check every 64.
       if (bodies.size() % 64 == 0 && deadline.passed())
@@ -1406,7 +1417,7 @@ void near(const Space &space, IdentityRead identity, Vec3 point, float radius, Q
       else
         bodies.push_back(id);
     }
-  } candidates(filter.deadline);
+  } candidates(filter.deadline, n.near_bodies);
   ObjectFilter objects(filter.include_sensors);
   n.physics.GetBroadPhaseQuery().CollideSphere(jv(point), radius, candidates, {}, objects);
   for (std::size_t index = 0; index < candidates.bodies.size(); ++index) {
@@ -1432,13 +1443,13 @@ void near(const Space &space, IdentityRead identity, Vec3 point, float radius, Q
 double illuminance(const Space &space, IdentityRead identity, Handle receiver, Vec3 point,
                    double ambient, std::span<const LightSample> lights) {
   double result = ambient;
+  Visibility visible;
   for (const auto &light : lights) {
     double d2 = (point - light.position).length_squared();
     if (d2 > light.range_m * light.range_m)
       continue;
-    auto visible =
-        visibility(space, identity, point, light.position, {receiver, light.source, false},
-                   std::numeric_limits<float>::epsilon());
+    visibility(space, identity, point, light.position, {receiver, light.source, false},
+               std::numeric_limits<float>::epsilon(), visible);
     if (visible.clear)
       result += light.intensity_cd * visible.transmission /
                 std::max(d2, double(light.source_radius_m) * light.source_radius_m);
@@ -1715,7 +1726,10 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
   ZoneValue(requests.size());
   auto &n = *space.native;
   out = {};
-  std::unordered_set<std::uint64_t> touched = n.dirty_objects;
+  JPH::UnorderedSet<std::uint64_t> touched;
+  touched.reserve(n.dirty_objects.size());
+  for (auto bits : n.dirty_objects)
+    touched.insert(bits);
   auto include_active = [&] {
     const auto count = n.physics.GetNumActiveBodies(JPH::EBodyType::RigidBody);
     const auto *ids = n.physics.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
@@ -1789,7 +1803,8 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
   for (auto bits : n.character_handles) {
     auto &body = n.bodies.at(bits);
     const auto input = active.find(bits);
-    if (input == active.end() && body.resting && !n.dirty_objects.contains(bits))
+    if (input == active.end() && body.resting &&
+        n.dirty_objects.find(bits) == n.dirty_objects.end())
       continue;
     touched.insert(bits);
     if (n.attachments.contains(bits))
@@ -1918,7 +1933,7 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
       }
     }
   }
-  std::unordered_set<std::uint64_t> followed;
+  JPH::UnorderedSet<std::uint64_t> followed;
   auto follow = [&](auto &&self, Handle child) -> void {
     if (!followed.insert(child.bits).second)
       return;
@@ -1948,7 +1963,10 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
       transforms.rotation[child.slot()] = target.rotation;
     }
   };
-  std::vector<std::uint64_t> related(touched.begin(), touched.end());
+  std::vector<std::uint64_t> related;
+  related.reserve(touched.size());
+  for (auto bits : touched)
+    related.push_back(bits);
   for (std::size_t i = 0; i < related.size(); ++i) {
     auto bits = related[i];
     follow(follow, {bits});
@@ -1961,7 +1979,7 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
     auto found = n.bodies.find(bits);
     if (found == n.bodies.end()) {
       if (identity.valid({bits}) && n.logical_roots.contains(bits) &&
-          n.dirty_objects.contains(bits))
+          n.dirty_objects.find(bits) != n.dirty_objects.end())
         out.moved.push_back({bits});
       continue;
     }
@@ -1988,9 +2006,10 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
         n.dirty_navigation(b);
       }
     }
-    if (n.dirty_objects.contains(bits))
+    const bool dirty = n.dirty_objects.find(bits) != n.dirty_objects.end();
+    if (dirty)
       out.moved.push_back({bits});
-    if (n.dirty_objects.contains(bits) && !n.attachments.contains(bits)) {
+    if (dirty && !n.attachments.contains(bits)) {
       Handle support;
       if (body.character) {
         auto id = body.character->GetGroundBodyID();
@@ -2057,7 +2076,7 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
       }
     }
   membership(space, identity, parents, relations, out.relations, now, seconds);
-  n.dirty_objects.clear();
+  n.dirty_objects.ClearAndKeepMemory();
   out.dirty_bounds.swap(n.dirty_bounds);
   out.contacts.swap(n.contacts);
   std::erase_if(out.contacts, [&](const Contact &c) {

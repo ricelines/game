@@ -23,7 +23,8 @@ TermId declare_native(react::NativeActions &native, react::Terms &terms, std::st
     id = catalog::append_term(
         terms, {expected},
         {0, "Reserved native administration operation with the described input schema."});
-  native.rows[id] = {id, std::move(right), reach, std::move(inputs_schema), operation};
+  auto &row = native.rows[id] = {id, std::move(right), reach, std::move(inputs_schema), operation};
+  row.signature = react::native_signature(terms.rows.at(id), row.inputs_schema);
   return id;
 }
 } // namespace amber::catalog

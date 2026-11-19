@@ -449,6 +449,7 @@ struct ReplicationIndex {
     Cell cell;
     bool process, published;
     std::optional<Step> sampled;
+    bool queued = false; // listed in dirty
   };
   Settings settings;
   std::unordered_map<std::string, Asset> assets;
@@ -456,7 +457,9 @@ struct ReplicationIndex {
   std::map<Cell, std::unordered_set<std::uint64_t>> cells, process_cells;
   std::map<Cell, std::size_t> viewers;
   std::unordered_map<SessionId, std::set<Cell>> interests;
-  std::unordered_set<std::uint64_t> dirty, active_processes, removed;
+  // Rows awaiting the next publication, each listed once while queued.
+  std::vector<std::uint64_t> dirty;
+  std::unordered_set<std::uint64_t> active_processes, removed;
   explicit ReplicationIndex(Settings value) : settings(value) {}
 };
 // Register again after a model/parameter rebind; no authoritative instance fields are copied.

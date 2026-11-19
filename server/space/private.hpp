@@ -9,6 +9,7 @@
 #include <DetourNavMeshQuery.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Core/UnorderedSet.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/Shape/SubShapeIDPair.h>
@@ -192,10 +193,19 @@ struct Space::Native {
   std::unordered_map<std::uint64_t, std::uint64_t> compound_parent;
   std::unordered_map<std::uint64_t, GeometryId> compound_geometry;
   std::vector<GeometryId> free_compound_geometry;
-  std::unordered_set<std::uint64_t> dirty_objects;
+  // Open addressing keeps each step's inserts and clear free of node allocations.
+  JPH::UnorderedSet<std::uint64_t> dirty_objects;
   std::vector<Bounds> dirty_bounds;
   std::vector<Contact> contacts;
   std::vector<RelationChange> zone_changes;
+  // Buffers reused by near() and visibility() on the step thread; no result
+  // lives in them between calls.
+  struct SightHit {
+    Handle object;
+    float fraction, transmission;
+  };
+  std::vector<JPH::BodyID> near_bodies;
+  std::vector<SightHit> sight_hits;
   BodyOwners handles;
   struct Listener final : JPH::ContactListener {
     Native &state;

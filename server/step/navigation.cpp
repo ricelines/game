@@ -41,7 +41,7 @@ std::vector<NavigationNotice> publish_navigation(NavigationRequests &pending,
       request = pending.rows.erase(request);
       continue;
     }
-    if (!installed.pending.empty()) {
+    if (installed.pending) {
       ++request;
       continue;
     }

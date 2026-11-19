@@ -171,26 +171,28 @@ void rays_and_visibility_preserve_ordered_intersections() {
   const auto ignored = sp::raycast(scene.space, ids, from, to, {glass, {}, false});
   require(ignored && ignored->object == tinted && std::abs(ignored->fraction - .38f) < .001f,
           "raycast ignores the excluded object before selecting its nearest hit");
-  const auto through = sp::visibility(scene.space, ids, from, {2.5f, 0, 1}, {}, .01f);
-  require(through.clear && std::abs(through.transmission - .125f) < .001f &&
-              through.through == std::vector<Handle>{glass, tinted},
+  // One result is reused, as a look reuses it for every ray.
+  sp::Visibility seen;
+  sp::visibility(scene.space, ids, from, {2.5f, 0, 1}, {}, .01f, seen);
+  require(seen.clear && std::abs(seen.transmission - .125f) < .001f &&
+              seen.through == std::vector<Handle>{glass, tinted},
           "visibility attenuates once per object and reports transparent intersections in order");
-  const auto blocked = sp::visibility(scene.space, ids, from, to, {}, .01f);
-  require(!blocked.clear && blocked.transmission == 0 &&
-              blocked.through == std::vector<Handle>{glass, tinted, wall},
+  sp::visibility(scene.space, ids, from, to, {}, .01f, seen);
+  require(!seen.clear && seen.transmission == 0 &&
+              seen.through == std::vector<Handle>{glass, tinted, wall},
           "visibility includes its first opaque blocker without reporting objects behind it");
-  const auto dimmed = sp::visibility(scene.space, ids, from, to, {}, .2f);
-  require(!dimmed.clear && std::abs(dimmed.transmission - .125f) < .001f &&
-              dimmed.through == std::vector<Handle>{glass, tinted},
+  sp::visibility(scene.space, ids, from, to, {}, .2f, seen);
+  require(!seen.clear && std::abs(seen.transmission - .125f) < .001f &&
+              seen.through == std::vector<Handle>{glass, tinted},
           "nearer transparent surfaces can cross the threshold before an opaque blocker");
-  const auto unbounded = sp::visibility(scene.space, ids, from, to, {}, 0);
-  require(unbounded.clear && unbounded.transmission == 0 &&
-              unbounded.through == std::vector<Handle>{glass, tinted, wall, behind},
+  sp::visibility(scene.space, ids, from, to, {}, 0, seen);
+  require(seen.clear && seen.transmission == 0 &&
+              seen.through == std::vector<Handle>{glass, tinted, wall, behind},
           "a zero threshold still reports surfaces beyond a fully opaque object");
   destroy(scene.objects, wall);
-  const auto stale = sp::visibility(scene.space, identity(scene.objects), from, to, {}, .01f);
-  require(stale.clear && std::abs(stale.transmission - .1f) < .001f &&
-              stale.through == std::vector<Handle>{glass, tinted, behind},
+  sp::visibility(scene.space, identity(scene.objects), from, to, {}, .01f, seen);
+  require(seen.clear && std::abs(seen.transmission - .1f) < .001f &&
+              seen.through == std::vector<Handle>{glass, tinted, behind},
           "stale opaque bodies cannot shorten the visibility query");
 }
 void sensor_contacts_use_body_overlap() {
@@ -362,12 +364,12 @@ void gravity_visibility_zones_and_snapshot() {
   require(edge(scene.relations.in_zone, falling, zone), "restoring sleep lost zone");
   auto glass = scene.box({.1f, 4, 3}, {2, 0, 0}, sp::Motion::Static, 1);
   auto wall = scene.box({.1f, 4, 3}, {4, 0, 0});
-  auto view = sp::visibility(scene.space, identity(scene.objects), {0, 0, 1}, {3, 0, 1}, {}, .01f);
+  sp::Visibility view, blocked;
+  sp::visibility(scene.space, identity(scene.objects), {0, 0, 1}, {3, 0, 1}, {}, .01f, view);
   require(view.clear &&
               std::find(view.through.begin(), view.through.end(), glass) != view.through.end(),
           "transparent material did not pass sight");
-  auto blocked =
-      sp::visibility(scene.space, identity(scene.objects), {0, 0, 1}, {5, 0, 1}, {}, .01f);
+  sp::visibility(scene.space, identity(scene.objects), {0, 0, 1}, {5, 0, 1}, {}, .01f, blocked);
   require(!blocked.clear, "opaque wall passed sight");
   auto ray = sp::raycast(scene.space, identity(scene.objects), {3, 0, 1}, {5, 0, 1}, {});
   require(ray && ray->object == wall, "ray did not hit real wall");
@@ -540,7 +542,7 @@ void crowd_doorway_and_stale_tiles() {
   edits.wait_navigation();
   auto wall = edits.box({.2f, 16, 3}, {0, 0, 0});
   auto queued = sp::install_ready_navigation(edits.space);
-  require(!queued.pending.empty(), "edit did not queue tile work");
+  require(queued.pending, "edit did not queue tile work");
   sp::set_pose(edits.space, identity(edits.objects), transforms(edits.objects), wall,
                {{7, 0, 0}, {}});
   sp::install_ready_navigation(edits.space);
@@ -1012,8 +1014,9 @@ void movable_logical_assembly() {
       sp::assemble(scene.space, identity(scene.objects), transforms(scene.objects), root, members)
               .status == sp::Status::Ok,
       "Jolt convex compound construction");
-  auto glass = sp::visibility(scene.space, identity(scene.objects), {-.5f, -2, 2.2f},
-                              {-.5f, 2, 2.2f}, {}, .001f);
+  sp::Visibility glass;
+  sp::visibility(scene.space, identity(scene.objects), {-.5f, -2, 2.2f}, {-.5f, 2, 2.2f}, {}, .001f,
+                 glass);
   require(glass.clear && std::abs(glass.transmission - .5f) < .01f &&
               glass.through == std::vector<Handle>{first},
           "compound keeps child optical truth without double attenuation");
@@ -1130,8 +1133,10 @@ void movable_physical_assembly() {
       "physical compound includes explicit retained root query body");
   auto transmission = [&](Handle h) {
     auto p = scene.objects.position[h.slot()] + Vec3{0, 0, .2f};
-    return sp::visibility(scene.space, identity(scene.objects), p + Vec3{0, -2, 0},
-                          p + Vec3{0, 2, 0}, {}, .001f);
+    sp::Visibility seen;
+    sp::visibility(scene.space, identity(scene.objects), p + Vec3{0, -2, 0}, p + Vec3{0, 2, 0}, {},
+                   .001f, seen);
+    return seen;
   };
   require(std::abs(transmission(root).transmission - .8f) < .01f &&
               std::abs(transmission(first).transmission - .5f) < .01f,
