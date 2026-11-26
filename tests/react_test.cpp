@@ -537,6 +537,27 @@ void luau_state_and_limits() {
   require(iter_result.status == RunOutcome::Status::Error && iter_result.memory_bytes <= 256 * 1024,
           "retained iterator snapshots count against script budget");
 }
+void repeated_model_ticks_reclaim_scratch() {
+  Vm vm({512, 50, 5, 64});
+  ScriptDeclaration d;
+  // A restored catalog retains other modules even when only one model is ticking.
+  const auto resident = compile_script(R"(local data = table.create(12000, 1)
+    return {on={run=function(self) self.state.value=data[1] end}})");
+  for (d.id = 1; d.id <= 16; ++d.id)
+    require(load_script(vm, resident, d).status == RunOutcome::Status::Ok, "load resident model");
+  const auto tick = compile_script(R"(return {on={run=function(self)
+    local scratch=table.create(3000, self.handle)
+    self.state.count=(self.state.count or 0)+#scratch
+  end}})");
+  require(load_script(vm, tick, d).status == RunOutcome::Status::Ok, "load ticking model");
+  ScriptState state;
+  DeferredEffects effects;
+  for (int i = 0; i < 256; ++i) {
+    const auto tick_result = execute(vm, state, effects, Handle::make(1, 1), d.id);
+    if (tick_result.status != RunOutcome::Status::Ok)
+      throw std::runtime_error("model tick " + std::to_string(i) + ": " + tick_result.error);
+  }
+}
 void script_state_byte_accounting() {
   ScriptState state;
   require_state_bytes(state);
@@ -705,12 +726,9 @@ void luau_bound_values_and_events() {
   foreign_invocation.state = &foreign_state;
   foreign_invocation.random = &foreign_rng;
   foreign_invocation.effects = &foreign_effects;
-  require(run_handler(foreign, {3, "run"}, foreign_invocation).status == RunOutcome::Status::Error,
-          "get rejects a foreign target argument");
-  foreign_invocation.acquired = {f.b};
-  foreign_invocation.deadline = {};
-  require(run_handler(foreign, {3, "run"}, foreign_invocation).status == RunOutcome::Status::Error,
-          "acquisition does not change get's own-object scope");
+  require(run_handler(foreign, {3, "run"}, foreign_invocation).status == RunOutcome::Status::Ok &&
+              std::get<double>(foreign_state.values.at(StateKey{std::string("foreign")})) == 7,
+          "get reads another object's value as inspect shows it");
   foreign_invocation.deadline = {};
   require(run_handler(foreign, {3, "read_foreign"}, foreign_invocation).status ==
                   RunOutcome::Status::Error &&
@@ -958,11 +976,64 @@ void suspended_handler_sees_replaced_parts() {
           "continued parts query and own-part state write use the live replacement closure");
 }
 } // namespace
+void measured_mass_is_held_only_after_it_changes() {
+  Fixture f;
+  f.terms.rows.resize(14);
+  for (TermId id : {TermId{12}, TermId{13}}) {
+    f.terms.rows[id].id = id;
+    f.terms.rows[id].name = id == 12 ? "novel.density" : "novel.mass";
+    f.terms.by_name[f.terms.rows[id].name] = id;
+  }
+  f.terms.rows[12].source = Source::Intrinsic;
+  f.terms.rows[13].conserved = true;
+  f.terms.rows[13].measurement = MeasurementRole::Mass;
+  f.materials.rows[f.objects.material[f.a.slot()]][12] = Value(500.);
+  f.assets.rows[1].volume = .002;
+  f.catalog_state.mechanical.values = {{"measurements", {{"density", 12}, {"mass", 13}}}};
+  const auto values = f.values();
+  require(read(values, f.a, 13, 0, 20).value.numeric() == 1 &&
+              (f.properties.size() <= 13 || !f.properties[13].get(f.a.slot())),
+          "an object's mass is measured until matter moves in or out");
+  Vm vm({4096, 50, 5, 64});
+  bind_values(vm, values, f.react_state);
+  const auto code =
+      compile_script("return {on={run=function(self) self:rate('novel.mass', 0.5, 0, 4) end}}");
+  ScriptDeclaration model, rule;
+  model.id = 1;
+  model.sets = {13};
+  rule = model;
+  rule.id = 2;
+  rule.kind = ScriptDeclaration::Kind::Rule;
+  rule.approved = true;
+  require(load_script(vm, code, model).status == RunOutcome::Status::Ok &&
+              load_script(vm, code, rule).status == RunOutcome::Status::Ok,
+          "load mass writers");
+  ScriptState state;
+  std::uint64_t random = 0;
+  DeferredEffects effects;
+  Invocation invocation;
+  invocation.state = &state;
+  invocation.random = &random;
+  invocation.effects = &effects;
+  invocation.self = {f.a, 1};
+  invocation.declaration = &model;
+  require(run_handler(vm, {1, "run"}, invocation).status == RunOutcome::Status::Error &&
+              read(values, f.a, 13, 0, 20).value.numeric() == 1,
+          "an object's own script cannot make it heavier");
+  invocation.self = {f.a, 2};
+  invocation.declaration = &rule;
+  invocation.deadline = {};
+  const auto ruled = run_handler(vm, {2, "run"}, invocation);
+  require(ruled.status == RunOutcome::Status::Ok &&
+              read(values, f.a, 13, 40, 20).value.numeric() == 2,
+          "a rule's rate starts from the measured mass");
+}
 int main() {
   deadlines_count_thread_cpu();
   source_resolution();
   owner_value_view_reads_bound_relations();
   process_thresholds_and_transfer();
+  measured_mass_is_held_only_after_it_changes();
   watched_thresholds_and_relations();
   allocation_rows_track_current_nonzero_shares_only();
   contribution_and_allocation();
@@ -971,6 +1042,7 @@ int main() {
   action_handlers_receive_the_actual_caller();
   luau_state_and_limits();
   script_state_byte_accounting();
+  repeated_model_ticks_reclaim_scratch();
   state_keys_keep_owned_bytes_between_handlers();
   live_activation_and_dispatch_authority();
   luau_bound_values_and_events();

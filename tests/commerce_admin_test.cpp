@@ -48,7 +48,7 @@ void world_scripts_spend_and_delegate_only_explicit_grants() {
       return step::native_permissions(f.catalog_state, f.react_state, permissions, f.objects_state,
                                       settings.land, architect, *permission, input);
     return step::native_exchange(f.objects_state, permissions, space_state, delivery, settings,
-                                 std::get<react::ExchangeAction>(operation), input, 0);
+                                 std::get<react::ExchangeAction>(operation), input, 0, {});
   };
   auto pay = [&](Caller caller, std::string_view from, std::int64_t amount) {
     return invoke(caller, commerce.pay, {{"from", from}, {"to", "p:3"}, {"amount", amount}});

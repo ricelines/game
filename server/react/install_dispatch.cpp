@@ -199,6 +199,35 @@ std::vector<ScriptId> rule_scripts(const Triggers &triggers, const ValueRead &va
   }
   return ids;
 }
+std::vector<TermId> rule_actions(const Triggers &triggers, const catalog::Scripts &scripts,
+                                 const ValueRead &values, Handle object, Step now, double hz) {
+  std::vector<TermId> ids;
+  if (!values.identity.valid(object))
+    return ids;
+  auto add = [&](TermId trigger, const HandlerRef &handler) {
+    if (!handler.enabled || !scripts.rows.at(handler.script).declaration.active)
+      return;
+    const auto &actions = scripts.rows.at(handler.script).declaration.actions;
+    if (std::ranges::any_of(actions, [&](const auto &action) { return action.action == trigger; }))
+      ids.push_back(trigger);
+  };
+  // The trigger table is already keyed by action; one pass finds what applies here.
+  for (const auto &[term, row] : triggers) {
+    if (values.terms.rows[term].kind != Kind::Action)
+      continue;
+    if (const auto material = row.by_material.find(values.identity.material[object.slot()]);
+        material != row.by_material.end())
+      add(term, material->second);
+    for (const auto &[flag, handler] : row.by_flag) {
+      const auto value = read(values, object, flag, now, hz);
+      if (value.present && (value.value.kind == Value::Kind::Boolean
+                                ? value.value.boolean
+                                : value.value.is_numeric() && value.value.numeric() != 0))
+        add(term, handler);
+    }
+  }
+  return ids;
+}
 namespace {
 bool holds_quantity(const ValueRead &values, Handle object, TermId term) {
   const auto &definition = values.terms.rows.at(term);

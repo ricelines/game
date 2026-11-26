@@ -10,7 +10,109 @@ using namespace amber;
 namespace bi = step;
 namespace ob = observe;
 namespace re = react;
+using bi::Json;
 using testspace::require;
+void architect_solar_controls() {
+  react::Terms terms;
+  react::NativeActions actions;
+  bi::declare_solar_clock(terms, actions);
+  const auto &schema = actions.rows.at(terms.by_name.at("engine.solar_clock")).inputs_schema;
+  for (const Json &invalid : {Json{{"hour", 24}}, Json{{"hour", -1}}, Json{{"paused", 1}},
+                              Json{{"day_seconds", 0}}, Json{{"speed", 5}}})
+    require(!bi::check_input(schema, invalid).empty(), "solar clock rejects invalid input");
+
+  bi::SolarClock solar{0, 91., 120., false};
+  bi::NativeCall call{{PlayerId{1}, 0, {}, {}}, {{"hour", 0}}, {}, 30, 20., {}};
+  require(!bi::set_solar_clock(solar, call, false).reply.at("ok").get<bool>(),
+          "an ordinary player cannot change the clock");
+  call.request.caller = ScriptHolder{1, {}};
+  require(!bi::set_solar_clock(solar, call, true).reply.at("ok").get<bool>() &&
+              solar.anchor_step == 0,
+          "a script cannot borrow the architect role");
+  call.request.caller = PlayerId{1};
+  auto edit = [&](Step now, Json args) {
+    require(bi::check_input(schema, args).empty(), "solar action inputs match the declared schema");
+    call.step = now;
+    call.arguments = std::move(args);
+    return bi::set_solar_clock(solar, call, true);
+  };
+  require(edit(30, {{"hour", 0}}).changed && solar.days_at(30, 20.) == 90.5 &&
+              solar.sample_step(31, 20., 100) == 30 && solar.days_at(630, 20.) == 90.75,
+          "set midnight on the same calendar date and advance to dawn");
+  require(edit(630, {{"day_seconds", 60}}).changed && solar.days_at(630, 20.) == 90.75 &&
+              solar.days_at(930, 20.) == 91.,
+          "a running speed change preserves the phase and uses the new rate");
+  require(edit(930, {{"paused", true}}).changed && solar.days_at(10000, 20.) == 91.,
+          "pausing holds the entire solar calendar while simulation steps advance");
+  require(edit(10000, {{"hour", 18.5}, {"day_seconds", 24}}).changed && solar.paused &&
+              solar.sample_step(11000, 20., 100) == 10000,
+          "a paused clock can be repositioned and retimed without starting it");
+  require(!edit(11000, {{"hour", 18.5}}).changed,
+          "repeating the same fractional hour while paused leaves the clock alone");
+  const auto at_dusk = solar.days_at(11000, 20.);
+  const auto status = edit(11000, Json::object());
+  require(!status.changed && std::abs(status.reply.at("hour").get<double>() - 18.5) < 1e-10 &&
+              status.reply.at("paused") == true && status.reply.at("day_seconds") == 24,
+          "the clock reports its effective settings");
+  require(edit(12000, {{"paused", false}}).changed && solar.days_at(12000, 20.) == at_dusk &&
+              std::abs(edit(12120, Json::object()).reply.at("hour").get<double>() - .5) < 1e-10,
+          "resuming advances from dusk across midnight at the selected rate");
+}
+void solar_calendar_and_daylight_watches() {
+  const auto sun = [](double days) { return bi::solar_direction(days, 25.04); };
+  const auto noon = sun(0);
+  require(std::abs(noon.length() - 1) < 1e-6 && std::abs(noon.z - 0.906) < 0.001 && noon.y < 0 &&
+              std::abs(noon.x) < 1e-6,
+          "Kunming equinox noon is about 65 degrees high, due south");
+  require(sun(.25).x < -.99 && sun(.5).z < -.9 && sun(.75).x > .99 && sun(1).z > .9,
+          "a solar day passes sunset in the west, midnight, sunrise in the east and noon");
+  require(sun(91).z > .99 && sun(274).z < .7 && sun(91.25).z > 0 && sun(274.25).z < 0,
+          "Kunming summer has a higher noon and later sunset than winter");
+
+  test_runtime::Fixture f;
+  f.terms.rows[1].source = re::Source::Setting;
+  f.world.daylight_term = 1;
+  f.world.values[1] = Value(1.);
+  f.instance_settings.columns.resize(2);
+  f.instance_settings.columns[1].set(f.b.slot(), Value(.5));
+  f.terms.by_name["base.outdoor_lux"] = 2;
+  f.world.values[2] = Value(120.);
+  auto script = f.add(R"(return {kind='instance', watches={'novel.heat'}, on={
+    ['novel.heat']=function(self) self.state.daylight=self:setting('novel.heat') end}})");
+  re::set_instances(f.installed, f.b, std::span(&script, 1), f.scripts);
+  re::project_instance(f.triggers, f.installed, f.scripts, f.terms, f.b);
+  f.baseline(f.b);
+  const bi::Clock clock{.step = 100, .hz = 20};
+  auto sample = [&](Vec3 direction, bool initializing = false) {
+    re::DeferredEffects effects;
+    bi::update_sun(f.react_state, f.values(), clock, direction, effects, initializing);
+    std::size_t watches = 0;
+    for (const auto &effect : effects.ordered)
+      if (const auto *work = std::get_if<re::WatchWork>(&effect)) {
+        require(work->source.subject == f.b && work->source.term == 1,
+                "only the installed daylight watch needs waking");
+        auto runs = f.changed(work->source);
+        require(runs.size() == 1, "changed solar intensity invokes the real Luau watch");
+        f.run(runs);
+        ++watches;
+      }
+    return watches;
+  };
+  auto received = [&] {
+    return std::get<double>(f.states.at({f.b, script}).values.at(std::string{"daylight"}));
+  };
+  require(sample(noon, true) == 1 && std::abs(received() - noon.z * .5) < 1e-6 &&
+              bi::outdoor_lux(f.react_state) > 100,
+          "restore updates a stale daylight answer and preserves local shade");
+  require(sample({1, 0, 0}) == 1 && received() == 0 && bi::outdoor_lux(f.react_state) > 0,
+          "diffuse twilight remains when horizontal solar collection reaches zero");
+  require(sample(sun(.5)) == 0 && received() == 0 && bi::outdoor_lux(f.react_state) == 0,
+          "both outdoor light and the consumer's effective setting reach zero at night");
+  require(sample(sun(.55)) == 0 && sample(sun(.55), true) == 0,
+          "night and a matching restored sample leave settled collectors asleep");
+  require(sample(sun(1)) == 1 && received() > 0 && bi::outdoor_lux(f.react_state) > 100,
+          "the next sunrise restores lighting and wakes the consumer");
+}
 void world_ambient_edits_refresh_lighting() {
   test_runtime::Fixture f;
   space::State space_state(testspace::settings(), 8);
@@ -270,6 +372,8 @@ void rule_lighting_tracks_current_applicability() {
 } // namespace
 int main() {
   try {
+    architect_solar_controls();
+    solar_calendar_and_daylight_watches();
     world_ambient_edits_refresh_lighting();
     actual_lighting_watch_sampling();
     rule_lighting_tracks_current_applicability();

@@ -276,6 +276,49 @@ void invalid_geometry_is_checked_before_catalog_mutation() {
               identity(x.f.objects).valid(a[1]),
           "invalid authored physics cannot leave a changed catalog behind");
 }
+void remove_unused_definitions() {
+  Fixture x;
+  x.proposal();
+  auto &catalog = x.f.catalog_state;
+  auto &react = x.f.react_state;
+  auto remove = [&](PlayerId player, Json ids, ModelId newcomer = 1) {
+    return step::remove_models(x.f.objects, catalog, react, newcomer,
+                               x.call({}, {{"models", ids}}, player));
+  };
+  require(!remove(1, {"m:3"}).reply.at("ok").get<bool>(), "only the author can remove a model");
+  auto blocked = [&](Json ids, ModelId newcomer) {
+    try {
+      remove(2, ids, newcomer);
+      return false;
+    } catch (const std::invalid_argument &error) {
+      return std::string_view(error.what()).starts_with("model still in use");
+    }
+  };
+  require(blocked({"m:3"}, 3), "protect the model configured for future joins");
+  x.f.models.rows[1].parts.emplace("shared", 5);
+  require(blocked({"m:3", "m:5"}, 1) && x.f.models.rows[3].id == 3,
+          "an explicitly requested shared part rejects the whole removal");
+  auto &blocks = catalog.parameters.rows;
+  blocks.push_back({.id = 1,
+                    .model = 3,
+                    .asset = x.f.models.rows[3].asset,
+                    .canonical_params = "{}",
+                    .parts = {{"leaf", 4}}});
+  catalog.baked_measurements.parameter_rows[1] = {};
+  const auto slot = x.f.a.slot();
+  const auto original = x.f.objects.model[slot];
+  x.f.objects.model[slot] = 3;
+  require(blocked({"m:3"}, 1), "all object slots protect their model, regardless of location");
+  x.f.objects.model[slot] = original;
+  const auto result = remove(2, {"m:3"});
+  require(result.changed && result.changed_models == std::vector<ModelId>{3, 4} &&
+              !x.f.models.rows[3].id && !x.f.models.rows[4].id && x.f.models.rows[5].id == 5 &&
+              x.f.models.rows[1].parts.at("shared") == 5 && !blocks[1].id &&
+              !catalog.baked_measurements.parameter_rows.contains(1) &&
+              !catalog.baked_measurements.rows.contains(4) &&
+              !react.model_settings.rows.contains(3),
+          "remove unused definitions and variants while preserving another model's shared part");
+}
 void benchmark() {
   std::vector<double> samples;
   for (unsigned sample = 0; sample < 20; ++sample) {
@@ -315,6 +358,7 @@ void model_group_can_revise_definition() {
 } // namespace
 int main(int argc, char **argv) {
   try {
+    remove_unused_definitions();
     model_group_can_revise_definition();
     two_owners_and_hidden_goods();
     capacity_rejection_preserves_definition_but_cancels_offer();

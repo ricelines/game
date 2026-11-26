@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from bake.config import ROOT, load_config
@@ -306,6 +307,30 @@ def build(p): return bd.Compound([box(1,1,1), box(.2,.5,1).translate((1,0,0))])
     assert manifest["replicated"] == ["invented.state"]
 
 
+def test_identical_parts_share_one_asset(tmp_path, config, native):
+    source = """
+import build123d as bd
+from amb.shapes import box
+PARTS = {
+    'a': {'solid': 1, 'origin': [0.3, 0.7, 1.1]},
+    'b': {'solid': 2, 'origin': [2.9, -1.3, 1.1]},
+    'c': {'solid': 3, 'origin': [5.1, 0, 0], 'material': 'base.wood'},
+}
+def build(p):
+    piece = box(.2, .3, .1)
+    return bd.Compound([box(1, 1, 1), piece.translate((0.3, 0.7, 1.1)),
+                        piece.translate((2.9, -1.3, 1.1)), piece.translate((5.1, 0, 0))])
+"""
+    manifest = build(source, tmp_path, config, native)
+    parts = manifest["parts"]
+    assert parts["a"]["asset"] == parts["b"]["asset"] != parts["c"]["asset"]
+    assert parts["b"]["position"] == [2.9, -1.3, 1.1]
+    assert sorted(path.name for path in (tmp_path / "parts").iterdir()) == ["a", "c"]
+    shared = json.loads((tmp_path / "parts/a/manifest.json").read_text())
+    assert shared["hash"] == parts["a"]["asset"] and shared["part_name"] == "a"
+    assert "pivot" not in shared and "solid_index" not in shared
+
+
 def test_logical_root_has_only_child_geometry(tmp_path, config, native):
     source = """
 from amb.shapes import box
@@ -323,6 +348,8 @@ def build(p):return box(1,1,1)
         check=True,
         capture_output=True,
     )
+    with pytest.raises(BakeError, match="emitting surface"):
+        build(source + "\nBINDINGS = {'light': {'site': [0, 0, 0]}}", tmp_path, config, native)
 
 
 def test_triangle_budget_and_closed_solid_validation(tmp_path, config, native):
@@ -541,8 +568,26 @@ def build(p):
 """
     manifest = build(source, tmp_path, config, native)
     counts = [lod["triangles"] for lod in manifest["lods"]]
-    assert counts[1] <= counts[0] * 0.41, counts
-    assert 0 < counts[2] <= max(12, counts[0] * 0.11), counts
+    # The collider can still meet its reduction target across CAD face seams.
+    _, collider_indices = struct.unpack_from("<II", (tmp_path / "mesh.bin").read_bytes(), 8)
+    assert collider_indices // 3 <= counts[0] * 0.41
+    assert 0 < counts[2] <= counts[1] < counts[0]
+    # For rendering, dropping the narrow posts would strip away most of the
+    # railing. Check the actual shipped triangles from all three principal views.
+    areas = []
+    for lod in manifest["lods"]:
+        glb = (tmp_path / lod["file"]).read_bytes()
+        length = struct.unpack_from("<I", glb, 12)[0]
+        doc = json.loads(glb[20 : 20 + length])
+        binary = memoryview(glb)[28 + length :]
+        positions, _, indices = doc["bufferViews"]
+        points = np.frombuffer(binary, "<f4", positions["byteLength"] // 4).reshape(-1, 3)
+        corners = np.frombuffer(binary, "<u4", indices["byteLength"] // 4, indices["byteOffset"])
+        triangles = points[corners].reshape(-1, 3, 3)
+        cross = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+        areas.append(np.abs(cross).sum(axis=0))
+    for area in areas[1:]:
+        assert np.allclose(area, areas[0], rtol=config["LOD_PROJECTED_AREA_ERROR"])
 
 
 @pytest.mark.parametrize(
@@ -599,3 +644,49 @@ def test_supervisor_rejects_symlink_before_read(restricted_pool, tmp_path):
     (directory / "manifest.json").symlink_to(outside)
     with pytest.raises(ValueError, match="escape|symlink"):
         restricted_pool._validate(directory, "irrelevant")
+
+
+def test_authored_shading_groups_survive_brep_parts_and_lods(tmp_path, config, native):
+    # A 24-sided column has two intentional 15-degree creases. The other
+    # equally shallow seams meet smoothly. Place it away from the part origin.
+    source = """
+from math import cos, pi, sin
+from build123d import Box, Compound, Solid, Wire
+
+PARTS = {"column": {"solid": 1, "origin": [2, 0, 0]}}
+
+def build(params):
+    rings = [Wire.make_polygon([(cos(i*pi/12), sin(i*pi/12), z) for i in range(24)])
+             for z in (0, 1)]
+    column = Solid.make_loft(rings, ruled=True).translate((2, 0, 0))
+    return Compound(children=[Box(0.1, 0.1, 0.1), column])
+
+def shading_groups(index, faces):
+    if index == 0:
+        return []
+    sides = [f for f in faces if abs(f.normal_at().Z) < 0.1]
+    return [[f for f in sides if f.center().Y > 0], [f for f in sides if f.center().Y < 0]]
+"""
+    build(source, tmp_path, config, native)
+    for level in (0, 1):
+        raw = (tmp_path / "parts" / "column" / f"lod{level}.glb").read_bytes()
+        size = struct.unpack_from("<I", raw, 12)[0]
+        doc = json.loads(raw[20 : 20 + size])
+        data = raw[28 + size :]
+        points, normals = [
+            np.frombuffer(
+                data,
+                "<f4",
+                entry["count"] * 3,
+                doc["bufferViews"][entry["bufferView"]]["byteOffset"],
+            ).reshape(-1, 3)
+            for entry in doc["accessors"][:2]
+        ]
+        side = np.abs(normals[:, 1]) < 0.1
+        # At (1, 0) the two disjoint groups end on the same corner.
+        crease = normals[side & np.isclose(points[:, 0], 1) & np.isclose(points[:, 1], 1)]
+        assert np.any(crease[:, 2] < -0.12) and np.any(crease[:, 2] > 0.12)
+        # At (0, 1) both sides of the polygon share a radial normal.
+        smooth = normals[side & np.isclose(points[:, 2], -1)]
+        assert len(smooth) and np.allclose(smooth, [0, 0, -1], atol=1e-5)
+        assert np.allclose(np.linalg.norm(normals, axis=1), 1)

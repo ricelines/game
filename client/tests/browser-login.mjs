@@ -114,34 +114,45 @@ try {
     1, "Typed credential did not authenticate exactly once");
   report.stats = await page.evaluate(() => window.ambergris);
   checkpoint("authenticated");
-  // Explore is ready after authentication for inspection and following.
+  // Select a resident by clicking where the client draws it. A panel or a
+  // nearer object can cover one resident, so try each until one is selected.
   await page.waitForFunction(
     () =>
-      window.ambergris.ui.controls.some((control) => control.kind === "input"),
-    undefined,
-    { timeout: 15000 },
-  );
-  const search = await page.evaluate(() =>
-    window.ambergris.ui.controls.find((control) => control.kind === "input"),
-  );
-  await page.mouse.click(...center(search.rect));
-  await page.keyboard.type("Embodied resident", { delay: 10 });
-  await page.waitForFunction(
-    () =>
-      window.ambergris.ui.controls.some(
-        (control) =>
-          control.kind === "button" && control.text === "Embodied resident",
+      window.ambergris.ui.objects?.some(
+        (object) => object.name === "Embodied resident",
       ),
     undefined,
     { timeout: 15000 },
   );
-  const object = await page.evaluate(() =>
-    window.ambergris.ui.controls.find(
-      (control) =>
-        control.kind === "button" && control.text === "Embodied resident",
-    ),
-  );
-  await page.mouse.click(...center(object.rect));
+  // Residents walk, so read fresh points before each try and accept any resident.
+  let picked = false;
+  for (let attempt = 0; attempt < 12 && !picked; attempt++) {
+    const residents = await page.evaluate(() =>
+      window.ambergris.ui.objects.filter(
+        (object) =>
+          object.name === "Embodied resident" &&
+          object.point[0] > 340 &&
+          object.point[0] < 1080 &&
+          object.point[1] > 120 &&
+          object.point[1] < 830,
+      ),
+    );
+    if (residents.length === 0) {
+      await page.waitForTimeout(1000);
+      continue;
+    }
+    const resident = residents[attempt % residents.length];
+    await page.mouse.click(...resident.point);
+    picked = await page
+      .waitForFunction(
+        (handles) => handles.includes(window.ambergris.selected),
+        residents.map((other) => other.handle),
+        { timeout: 4000 },
+      )
+      .then(() => true)
+      .catch(() => false);
+  }
+  require(picked, "No resident could be selected by clicking it");
   await page.waitForFunction(
     () => window.ambergris.inspection_ready,
     undefined,
@@ -161,13 +172,21 @@ try {
   );
   await page.screenshot({ path: join(out, "spectator-connected.png") });
   report.stats = await page.evaluate(() => window.ambergris);
-  await page.mouse.click(1105, 50);
+  const button = (text) =>
+    page.evaluate(
+      (text) =>
+        window.ambergris.ui.controls.find(
+          (control) => control.kind === "button" && control.text === text,
+        ),
+      text,
+    );
+  await page.mouse.click(...center((await button("Free camera")).rect));
   await page.waitForFunction(
     () => window.ambergris.following === "",
     undefined,
     { timeout: 15000 },
   );
-  await page.mouse.click(1208, 50);
+  await page.mouse.click(...center((await button("Home")).rect));
   require(!JSON.stringify(report).includes(credential) &&
     !page
       .url()

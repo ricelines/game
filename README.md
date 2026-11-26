@@ -9,10 +9,10 @@ The prototype is under correction and does not yet satisfy the design or all acc
 The supported setup is Linux x86_64 with Python 3.12,
 `uv`, and Nix with `nix build`, flakes and the `nixpkgs` registry enabled.
 The bake sandbox needs unprivileged user namespaces, Landlock ABI 3 or newer,
-and seccomp. `bake.setup` installs public CAD runtime libraries and bubblewrap
-through the host's Nix store; it writes their paths under `.cache`. The pinned
-toolchain archives, native sources, Python environment, build outputs and game
-assets stay inside this checkout. The compiler and runtime libraries use the
+and seccomp. `bake.setup` installs public CAD runtime libraries, bubblewrap and
+the KTX-Software image encoder through the host's Nix store; it writes their
+paths under `.cache`. The pinned toolchain archives, native sources, Python
+environment, build outputs and game assets stay inside this checkout. The compiler and runtime libraries use the
 same Nixpkgs revision recorded in the checked-in toolchain lock.
 
 ```sh
@@ -50,7 +50,7 @@ profile. Configuration and profile are inherited by rule fixture subprocesses;
 native run reports record the selected profile and allowance. Neither profile
 retries interrupted handlers.
 
-The server serves the spectator at `http://127.0.0.1:8080`. Open that page and paste the private value from `.runtime/keys/spectator.key` into the masked spectator-key field, then select Connect. The optional debug view requires a key authorized for debug records. Profiles generate these private files at launch; no credential is embedded in exported web assets, persisted by the page, or needed in a URL. The client has camera movement, object inspection, measured facts and maker claims.
+The server serves the spectator at `http://127.0.0.1:8080`. Open that page and paste the private value from `.runtime/keys/spectator.key` into the masked spectator-key field, then select Connect. The optional debug view requires a key authorized for debug records. Profiles generate these private files at launch; no credential is embedded in exported web assets, persisted by the page, or needed in a URL. On a phone, drag to orbit, pinch to zoom, drag with two fingers to pan, and tap to inspect. Hold to select glass. The Camera menu includes Home, Survey and Graphics.
 
 Start the gateway in another terminal:
 
@@ -71,32 +71,52 @@ runs the agent. Open the browser beside it to watch; the browser only spectates.
 
 Native administrative actions use the same `do` operation. Known actions can be called directly from their listed signatures; `actions --name NAME` optionally explains their exact inputs. These include wallets, inventory, gifts, offers, bilateral trades, grants, groups, land, script installation, model defaults, settings, registry definitions and elaboration. The original technical design defines the authority boundaries.
 
-The authoring service also supports ready parameter variants and live definition edits. `amb variant MODEL --params JSON --wait` bakes a parameter block for an existing model. `amb edit-model MODEL source.py --wait` bakes a proposed definition and returns the arguments for the ordinary `base.revise_model` action. Applying that action updates the model's current instances together, preserving ownership and matching named-part identities.
+The authoring service also supports ready parameter variants and live definition edits. `amb variant MODEL --params JSON --wait` bakes a parameter block for an existing model. `amb edit-model MODEL source.py --wait` bakes a proposed definition and returns the arguments for the ordinary `base.revise_model` action. Applying that action updates the model's current instances together, preserving ownership and matching named-part identities. `amb submit image picture.png` publishes a PNG for a model's surface binding and prints its hash.
 
 ## Host a world
 
-Install [Caddy](https://caddyserver.com/docs/install) on the Linux host. Keep the
-server and gateway on their default loopback addresses. Prepare the playtest
-with `--stakes off`, then start the server with `--profile development` and the
-gateway as above. In another terminal:
+A hosted world lives in `$AMB_HOME` (default `/var/lib/ambergris`), never in a
+checkout: `state/` holds the world, its asset store, plan and keys; `releases/`
+holds read-only builds, with `current` and `previous` pointing at them; `backups/`
+keeps the last five pre-deploy backups. Point a DNS name at the Linux host, commit
+your work, then:
 
 ```sh
-export AMB_HOST=world.example.com
-export AMB_JOIN_HASH="$(caddy hash-password)"
-caddy run --config deploy/Caddyfile
+AMB_HOST=game.example.com deploy/host.sh release   # build this checkout into a release
+AMB_HOST=game.example.com deploy/host.sh deploy    # check, back up, switch, verify
 ```
 
-Open `https://HOST/` to watch. Give players the join password, then they can use:
+`release` builds the Release server and web client and copies them, with the
+gateway and bake code, into a new release; it records the commit and whether the
+checkout had uncommitted changes. `deploy` restores the newest snapshot under the
+current and the new release offline and stops if any object, value, world-script
+state or timer is lost; migrates the asset store; stops the world (which saves a
+final snapshot); backs it up; switches `current`; and starts the server, gateway
+and Caddy as systemd units that restart on failure. If the new release does not
+verify, it returns to the previous release and the backup taken before the deploy,
+losing play since then, as games do. `deploy/host.sh rollback` does the same by
+hand. With no snapshot yet, the first start prepares a `--stakes off` seeded world.
+
+The units and the opened firewall ports do not survive a reboot: run
+`deploy/host.sh start` afterwards. `stop` and `status` do what they say. An
+executable `$AMB_HOME/backup-hook` runs with each new backup directory, for example
+to copy it off the machine. `deploy/host.sh adopt WORLD PLAN KEYS ASSETS` copies a
+world hosted elsewhere into `$AMB_HOME` once; the next `deploy` takes it over.
+
+`https://HOST/` links to the spectator and lets anyone join. Its join form gives
+a key and a first prompt for any shell agent, such as Claude Code or Codex, to
+play through `/gateway/tools/*`. From a checkout:
 
 ```sh
-AMBERGRIS_JOIN_AUTH=playtest:PASSWORD bin/amb --gateway https://HOST:8443 join NAME --key-file KEY
-bin/amb --gateway https://HOST:8443 --key-file KEY look
+bin/amb --gateway https://HOST/gateway join NAME --key-file KEY
+bin/amb --gateway https://HOST/gateway --key-file KEY look
 ```
 
-Caddy protects the gateway's join endpoint; the native WebSocket join remains
-public as specified by the game protocol. Use the host's operator key to issue
-roles or replace a lost player key: `bin/amb operator role p:N architect on` or
-`bin/amb operator key p:N`.
+Newcomers receive the world settings `base.join_money` credits and the
+architect role while `base.join_architect` is true. Any architect changes them
+in the game with `engine.world_setting`. The host's operator key in
+`$AMB_HOME/state/world/keys` sets roles or replaces a lost player key:
+`bin/amb operator --key-file /var/lib/ambergris/state/world/keys/operator.key role p:N architect on`.
 
 ## Records, checkpoints and fixtures
 

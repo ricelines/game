@@ -40,6 +40,7 @@ Json inspect_land(const catalog::State &catalog, const react::State &react_state
   const auto &plots = permissions.plots;
   const auto &fields = call.request.fields;
   const auto name = fields.at("target").get<std::string>();
+  const bool survey = name == "survey";
   const auto ids = identity(objects.objects);
   const bool embodied = ids.valid(call.principal.body);
   const auto poses = transforms(objects.objects);
@@ -63,7 +64,7 @@ Json inspect_land(const catalog::State &catalog, const react::State &react_state
     row["actions"] = {{"target", target}};
     return row;
   };
-  if (name != "land") {
+  if (name != "land" && !survey) {
     const auto id = name == "plot" ? embodied ? objects.objects.plot[call.principal.body.slot()] : 0
                                    : plot_id(name, plots);
     if (!id)
@@ -99,13 +100,20 @@ Json inspect_land(const catalog::State &catalog, const react::State &react_state
   const auto min_area = fields.value("min_area", 0.0);
   const auto cursor = fields.value("cursor", std::uint64_t{});
   const auto limit = fields.value("limit", settings.perception.things_max);
-  const auto mode = owner ? "owner" : for_sale.value_or(false) ? "for_sale" : "in_sight";
+  // A caller with no body, such as a spectator, has no sight to list from;
+  // it gets every lot in plot order instead.
+  const auto mode = survey                     ? "survey"
+                    : owner                    ? "owner"
+                    : for_sale.value_or(false) ? "for_sale"
+                    : embodied                 ? "in_sight"
+                                               : "all";
+  const bool by_id = survey || owner || std::string(mode) == "all";
   const auto sort =
-      fields.value("sort", std::string(owner                             ? "id"
+      fields.value("sort", std::string(by_id                             ? "id"
                                        : std::string(mode) == "for_sale" ? "price"
                                                                          : "distance"));
-  if (owner && sort != "id")
-    throw std::invalid_argument("an owner's plots are listed in plot order");
+  if (by_id && sort != "id")
+    throw std::invalid_argument("an owner's plots, or all plots, are listed in plot order");
   if (sort != "id" && sort != "price" && sort != "distance" && sort != "area")
     throw std::invalid_argument("sort must be price, distance or area");
   if ((sort == "distance" || std::string(mode) == "in_sight") && !embodied)
@@ -141,20 +149,26 @@ Json inspect_land(const catalog::State &catalog, const react::State &react_state
   Json land = Json::array();
   bool more = false;
   Json next_cursor = nullptr;
-  if (owner) {
+  if (by_id) {
     // Plot order, continued after the last id returned.
-    if (const auto found = plots.by_owner.find(*owner); found != plots.by_owner.end())
-      for (auto it = std::ranges::upper_bound(found->second, cursor); it != found->second.end();
-           ++it) {
-        const auto &plot = plots.rows[*it];
-        if (plot.kind != perm::PlotKind::Lot || !keep(plot))
-          continue;
-        if (land.size() == limit) {
-          more = true;
-          break;
-        }
-        land.push_back(row(plot));
-        next_cursor = plot.id;
+    const auto add = [&](PlotId id) {
+      const auto &plot = plots.rows[id];
+      if ((!survey && plot.kind != perm::PlotKind::Lot) || !keep(plot))
+        return true;
+      if (land.size() == limit) {
+        more = true;
+        return false;
+      }
+      land.push_back(row(plot));
+      next_cursor = plot.id;
+      return true;
+    };
+    if (!owner) {
+      for (auto id = PlotId(cursor + 1); id < plots.rows.size() && add(id); ++id) {
+      }
+    } else if (const auto found = plots.by_owner.find(*owner); found != plots.by_owner.end())
+      for (auto it = std::ranges::upper_bound(found->second, cursor);
+           it != found->second.end() && add(*it); ++it) {
       }
     if (!more)
       next_cursor = nullptr;

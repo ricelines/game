@@ -1,15 +1,119 @@
 #include "catalog/catalog.hpp"
-#include "step.hpp"
+#include "editing_private.hpp"
 
 #include <algorithm>
+#include <numbers>
 
 namespace amber::step {
+void declare_solar_clock(react::Terms &terms, react::NativeActions &native) {
+  catalog::declare_native(
+      native, terms, "engine.solar_clock",
+      "As an architect, set local solar time in 24-hour decimal hours, pause or resume the sun, "
+      "or change the length of a solar day in simulation seconds. Omitted fields keep their "
+      "values.",
+      "", false,
+      {{"type", "object"},
+       {"properties",
+        {{"hour", {{"type", "number"}, {"minimum", 0}, {"exclusiveMaximum", 24}}},
+         {"paused", {{"type", "boolean"}}},
+         {"day_seconds", {{"type", "number"}, {"minimum", 1}}}}},
+       {"additionalProperties", false},
+       {"examples", Json::array({Json{{"hour", 18.5}, {"paused", false}, {"day_seconds", 7200}}})}},
+      react::SolarAction::SetTime);
+}
+double SolarClock::days_at(Step step, double hz) const {
+  return anchor_days + (paused ? 0. : double(step - anchor_step) / hz / day_seconds);
+}
+Step SolarClock::sample_step(Step step, double hz, Step interval) const {
+  if (paused)
+    return anchor_step;
+  // On accelerated days, sample at least once per solar hour, down to one simulation step.
+  const auto stride = static_cast<Step>(std::clamp(day_seconds * hz / 24., 1., double(interval)));
+  return step - (step - anchor_step) % stride;
+}
+NativeCompletion set_solar_clock(SolarClock &solar, const NativeCall &call, bool architect) {
+  using namespace editing::detail;
+  try {
+    player(call);
+    if (!architect)
+      throw PolicyDenied("architect", "world", "changing the solar clock requires an architect",
+                         "ask an architect to change the solar clock");
+    const auto days = solar.days_at(call.step, call.hz);
+    const auto civil_day = std::floor(days + .5);
+    const auto hour = (days + .5 - civil_day) * 24.;
+    const auto &args = call.arguments;
+    const auto new_hour = args.value("hour", hour);
+    const auto new_days = new_hour == hour ? days : civil_day + new_hour / 24. - .5;
+    const auto seconds = args.value("day_seconds", solar.day_seconds);
+    const auto paused = args.value("paused", solar.paused);
+    const bool changed = days != new_days || seconds != solar.day_seconds || paused != solar.paused;
+    if (changed)
+      solar = {call.step, new_days, seconds, paused};
+    return result(changed, {{"hour", new_hour}, {"paused", paused}, {"day_seconds", seconds}});
+  } catch (const std::exception &error) {
+    return failed(error);
+  }
+}
+// Step zero is local solar noon on the March equinox. Local solar time already
+// includes longitude. A circular orbit is sufficient for a seasonal gameplay cycle.
+Vec3 solar_direction(double elapsed_days, double latitude_degrees) {
+  constexpr double rad = std::numbers::pi / 180;
+  const double latitude = latitude_degrees * rad;
+  const double hour = 2 * std::numbers::pi * std::fmod(elapsed_days, 1.);
+  const double orbit = 2 * std::numbers::pi * std::fmod(elapsed_days, 365.2422) / 365.2422;
+  const double sin_decl = std::sin(23.44 * rad) * std::sin(orbit);
+  const double cos_decl = std::sqrt(1 - sin_decl * sin_decl);
+  const double meridian = cos_decl * std::cos(hour);
+  return {float(-cos_decl * std::sin(hour)),
+          float(std::cos(latitude) * sin_decl - std::sin(latitude) * meridian),
+          float(std::sin(latitude) * sin_decl + std::cos(latitude) * meridian)};
+}
+void update_sun(react::State &state, const react::ValueRead &values, const Clock &clock,
+                Vec3 direction, react::DeferredEffects &effects, bool initializing) {
+  auto &world = state.world_settings;
+  const auto previous = std::max(0.f, world.sun_direction.z);
+  world.sun_direction = direction;
+  const auto daylight = std::max(0.f, direction.z);
+  if ((!initializing && previous == daylight) || !world.daylight_term)
+    return;
+  // A newly installed rule may have no saved watch answer for this object yet.
+  for (std::uint32_t slot = 1; slot < values.identity.model.size(); ++slot) {
+    const FactKey fact{values.identity.at(slot), world.daylight_term};
+    if (!values.identity.valid(fact.subject))
+      continue;
+    const auto previous_answer = state.watch_answers.find(fact);
+    if (previous_answer == state.watch_answers.end()) {
+      if (initializing ||
+          react::dispatch(state.triggers, values, fact.subject, fact.term, clock.step, clock.hz)
+              .empty())
+        continue;
+    } else if (std::get<react::Answer>(previous_answer->second) ==
+               react::read(values, fact.subject, fact.term, clock.step, clock.hz)) {
+      continue;
+    }
+    effects.ordered.emplace_back(react::WatchWork{fact, {}});
+  }
+  react::reconcile_priority(values, state,
+                            {react::SettingKey::Scope::World, 0, world.daylight_term}, effects,
+                            clock.step, clock.hz);
+  if (initializing)
+    return;
+  if (const auto authored = world.values.find(world.daylight_term); authored != world.values.end())
+    effects.ordered.emplace_back(react::EventWork{
+        {}, {}, world.daylight_term, world.effective(world.daylight_term, authored->second), {}});
+}
 double outdoor_lux(const react::State &state) {
   const auto term = state.terms.by_name.find("base.outdoor_lux");
   if (term == state.terms.by_name.end())
     return 0;
   const auto value = state.world_settings.values.find(term->second);
-  return value == state.world_settings.values.end() ? 0 : value->second.numeric();
+  if (value == state.world_settings.values.end())
+    return 0;
+  // Diffuse sky light spans civil twilight (six degrees below the horizon) to zenith.
+  const double twilight_depth = std::sin(6. * std::numbers::pi / 180.);
+  const double diffuse = std::clamp(
+      (state.world_settings.sun_direction.z + twilight_depth) / (1. + twilight_depth), 0., 1.);
+  return value->second.numeric() * diffuse;
 }
 void invalidate_world_illumination(space::State &state) {
   for (const auto &[key, point] : state.light_subscriptions.rows) {

@@ -200,6 +200,9 @@ void Sessions::request(net::SessionId id, Request request) {
   case ControlKind::Debug:
     problem = validate_debug(request.fields);
     break;
+  case ControlKind::Assets:
+    problem = validate_assets(request.fields);
+    break;
   case ControlKind::View:
     break;
   }
@@ -259,6 +262,9 @@ void Sessions::complete(net::SessionId id, std::uint64_t sequence, Json result) 
     break;
   case ControlKind::Debug:
     result["t"] = "debug";
+    break;
+  case ControlKind::Assets:
+    result["t"] = "assets";
     break;
   default:
     result["t"] = "result";

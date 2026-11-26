@@ -11,7 +11,7 @@ amber::step::RunOptions arguments(int argc, char **argv) {
   amber::step::RunOptions launch;
   for (int i = 1; i < argc; ++i) {
     const std::string name = argv[i];
-    if (name == "run")
+    if (name == "run" || (i == 1 && name == "assets"))
       continue;
     if (name == "--no-network")
       launch.network = false;
@@ -70,6 +70,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && std::string_view(argv[1]) == "fixture")
       return amber::fixture::command(argc, argv, std::filesystem::canonical("/proc/self/exe"));
     const auto launch = arguments(argc, argv);
+    if (argc > 1 && std::string_view(argv[1]) == "assets")
+      return amber::step::list_assets(launch);
     std::signal(SIGINT, stop);
     std::signal(SIGTERM, stop);
     return amber::step::run(launch, stopping);

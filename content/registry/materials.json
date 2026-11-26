@@ -167,7 +167,46 @@
       "base.blue": 0.28,
       "base.alpha": 1,
       "base.metallic": 0,
-      "base.roughness": 0.55
+      "base.roughness": 0.55,
+      "base.moisture": 0.6,
+      "base.carbohydrate": 0.01,
+      "base.protein": 0.18,
+      "base.fat": 0.17
+    },
+    "base.plant": {
+      "base.density": 840,
+      "base.hardness": 0.12,
+      "base.conductivity": 0.01,
+      "base.flammable": true,
+      "base.transparent": 0,
+      "base.embodied_energy": 1000000.0,
+      "base.red": 0.46,
+      "base.green": 0.55,
+      "base.blue": 0.36,
+      "base.alpha": 1,
+      "base.metallic": 0,
+      "base.roughness": 0.9,
+      "base.moisture": 0.75,
+      "base.carbohydrate": 0.03,
+      "base.fibre": 0.13,
+      "base.lignin": 0.015,
+      "base.protein": 0.04,
+      "base.fat": 0.008,
+      "base.grows": true
+    },
+    "base.soil": {
+      "base.density": 1450,
+      "base.hardness": 0.25,
+      "base.conductivity": 0.01,
+      "base.flammable": false,
+      "base.transparent": 0,
+      "base.embodied_energy": 1000000.0,
+      "base.red": 0.42,
+      "base.green": 0.34,
+      "base.blue": 0.23,
+      "base.alpha": 1,
+      "base.metallic": 0,
+      "base.roughness": 1
     }
   }
 }

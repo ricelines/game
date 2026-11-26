@@ -36,10 +36,10 @@ struct Fixture {
   re::RuntimeMeasurements runtime;
   std::string first = ca::sha256("base"), variant = ca::sha256("variant");
   Fixture() {
-    terms.rows.resize(10);
-    properties.resize(10);
-    processes.resize(10);
-    for (TermId id = 1; id < 10; ++id) {
+    terms.rows.resize(11);
+    properties.resize(11);
+    processes.resize(11);
+    for (TermId id = 1; id < 11; ++id) {
       terms.rows[id].id = id;
       terms.rows[id].name = "invented.q" + std::to_string(id);
       terms.by_name[terms.rows[id].name] = id;
@@ -47,6 +47,10 @@ struct Fixture {
     terms.rows[9].source = re::Source::Measured;
     measurements.rows[1].values[9] = Value(0.1);
     measurements.parameter_rows[1].values[9] = Value(0.2);
+    terms.rows[10].measurement = re::MeasurementRole::Mass;
+    terms.rows[10].conserved = true;
+    measurements.rows[1].volume = .25;
+    measurements.parameter_rows[1].volume = .5;
     terms.rows[3].kind = re::Kind::Material;
     terms.rows[4].source = re::Source::Intrinsic;
     terms.rows[5].dimensions = {2, 1, -3, 0, 0, 0, 0, 0};
@@ -88,11 +92,24 @@ struct Fixture {
     return create(objects, init);
   }
   re::ValueRead values() {
-    return {terms,     identity(objects), objects.plot, objects.params,
-            materials, measurements,      properties,   processes,
-            instance,  model_settings,    plots,        world,
-            shared,    relations,         runtime,      6,
-            9};
+    return {terms,
+            identity(objects),
+            objects.plot,
+            objects.params,
+            materials,
+            measurements,
+            properties,
+            processes,
+            instance,
+            model_settings,
+            plots,
+            world,
+            shared,
+            relations,
+            runtime,
+            6,
+            9,
+            10};
   }
   bi::ReplicationIndex index() { return bi::ReplicationIndex({32, 2, 3, 65536, 1048576}); }
   void add(bi::ReplicationIndex &index, Handle h) {
@@ -110,8 +127,8 @@ void descriptions_and_roles() {
   f.properties[2].set(h.slot(), Value(99.));
   f.instance_texts.rows[h.bits] = {"", "instance fiction", ""};
   const std::array<TermId, 2> inspected{1, 2};
-  auto description =
-      bi::describe_object(h, identity(f.objects), f.catalog_state, f.values(), inspected, 0, 20);
+  auto description = bi::describe_object(h, identity(f.objects), f.catalog_state, f.values(),
+                                         f.objects_state.declared_parts, inspected, 0, 20);
   require(description.measured["size_m"][2] == 5 && description.measured["params"]["height"] == 5,
           "effective parameter asset supplies actual geometry measurements");
   require(description.measured["mass_kg"] == 3925 && description.measured["capacity_l"] == 200 &&
@@ -119,7 +136,8 @@ void descriptions_and_roles() {
               !description.measured.contains("capacity_m3"),
           "S5 mass, capacity units and material name come from the actual variant");
   f.materials.rows[3][6] = Value(1000.);
-  require(bi::describe_object(h, identity(f.objects), f.catalog_state, f.values(), inspected, 0, 20)
+  require(bi::describe_object(h, identity(f.objects), f.catalog_state, f.values(),
+                              f.objects_state.declared_parts, inspected, 0, 20)
                   .measured["mass_kg"] == 500,
           "material edits must change measured mass without rebaking");
   require(description.measured["values"]["invented.q1"] == 7 && description.says.name.empty() &&
@@ -188,31 +206,31 @@ void interested_processes_and_lifecycle() {
   f.processes[1].set(h.slot(), re::Process{0, 0, 1, 0, 2});
   f.properties[2].set(h.slot(), Value(42.));
   f.add(index, h);
-  require(f.publish(index, 20).upserts.empty() && !index.rows.at(h.bits).sampled,
-          "no viewers means no process sampling");
+  require(f.publish(index, 20).upserts.empty(), "no viewers means nothing is published");
   bi::view_interest(index, 1, {});
   auto first = f.publish(index, 20);
+  ne::ReplicatedValue running{1, ne::ReplicatedValue::Process, 0, 0, 0, 1, 0, 2};
   require(first.upserts.size() == 1 &&
-              first.upserts[0].states == std::vector<ne::ReplicatedValue>{{1, 1}},
-          "first interested frame samples current process and omits undeclared state");
+              first.upserts[0].states == std::vector<ne::ReplicatedValue>{running},
+          "a running process is sent as its parameters and undeclared state is omitted");
   ne::Replicator wire(index.settings);
   wire.set_view(1, {});
   require(!wire.advance(std::move(first)).empty(), "first current keyframe reaches binary stream");
-  require(f.publish(index, 20).upserts.empty(), "same step process sample is reused");
-  require(f.publish(index, 40).upserts[0].states[0].value == 2 && index.active_processes.empty(),
-          "terminal clamp removes recurring sampling");
-  require(f.publish(index, 60).upserts.empty(), "clamped process is inert");
+  require(f.publish(index, 40).upserts.empty() && f.publish(index, 60).upserts.empty(),
+          "a running process is never resent while it merely runs");
   f.processes[1].set(h.slot(), re::Process{2, 60, -1, 0, 2});
-  bi::value_changed(index, h, 1, f.processes);
-  require(f.publish(index, 80).upserts[0].states[0].value == 1,
-          "changed rate rearms sampling toward opposite bound");
+  bi::value_changed(index, h, 1);
+  auto changed = f.publish(index, 80);
+  require(changed.upserts.size() == 1 && changed.upserts[0].states[0].step0 == 60 &&
+              changed.upserts[0].states[0].rate == -1,
+          "a changed rate is sent once with its new parameters");
   f.objects.position[h.slot()] = {10000, 0, 0};
   bi::moved(index, h, transforms(f.objects));
-  require(f.publish(index, 81).removed == std::vector<Handle>{h} && index.active_processes.empty(),
-          "leaving union interest removes baseline and process subscription");
+  require(f.publish(index, 81).removed == std::vector<Handle>{h},
+          "leaving union interest removes the baseline");
   bi::view_interest(index, 2, {10000, 0, 0});
-  require(f.publish(index, 90).upserts[0].states[0].value == .5f,
-          "new viewer receives freshly evaluated dormant process");
+  require(f.publish(index, 90).upserts[0].states[0].value == 2,
+          "a new viewer receives the process parameters to evaluate itself");
   f.objects.params[h.slot()] = 1;
   f.add(index, h);
   auto rebound = f.publish(index, 90);
@@ -231,7 +249,7 @@ void interested_processes_and_lifecycle() {
   bi::remove_view_interest(index, 1);
   bi::remove_view_interest(index, 2);
   f.publish(index, 92);
-  require(index.viewers.empty() && index.active_processes.empty() && index.interests.empty(),
+  require(index.viewers.empty() && index.interests.empty(),
           "viewer removal prunes all derived interest");
 }
 void coherent_catalog_publication() {
@@ -286,7 +304,8 @@ void coherent_catalog_publication() {
   changed.changed_terms = {added, added};
   changed.changed_materials = {3, 3};
   step::publish_catalog_changes(sessions, f.models, f.texts, f.terms, f.materials,
-                                {4, 0, 0, 0, 0, 0}, 120, changed);
+                                {4, 0, 0, 0, 0, 0}, Json{{"ambient_lux", 120}, {"ground", nullptr}},
+                                changed);
   const std::array object_changes{object, object};
   step::publish_object_changes(sessions, identity(f.objects), authority(f.objects),
                                parents(f.objects), f.catalog_state, object_changes);
@@ -317,8 +336,9 @@ void coherent_catalog_publication() {
     if (const auto *send = std::get_if<net::Send>(&output))
       require(send->session != 103, "publication reached an unauthenticated transport");
   const std::array inspected{added};
-  const auto description = net::describe_object(object, identity(f.objects), f.catalog_state,
-                                                f.values(), inspected, 0, 20);
+  const auto description =
+      net::describe_object(object, identity(f.objects), f.catalog_state, f.values(),
+                           f.objects_state.declared_parts, inspected, 0, 20);
   require(description.measured["values"]["p9.live_fact"] == 123,
           "live inspection did not consume the newly appended quantity");
 
@@ -326,7 +346,8 @@ void coherent_catalog_publication() {
   step::NativeCompletion ambient;
   ambient.world_ambient_changed = true;
   step::publish_catalog_changes(sessions, f.models, f.texts, f.terms, f.materials,
-                                {4, 0, 0, 0, 0, 0}, 7, ambient);
+                                {4, 0, 0, 0, 0, 0}, Json{{"ambient_lux", 7}, {"ground", nullptr}},
+                                ambient);
   sessions.drain(requests, notices, outputs);
   require(outputs.size() == 2, "world ambient edit must notify authenticated renderers");
   for (const auto id : {101u, 102u})
@@ -334,9 +355,67 @@ void coherent_catalog_publication() {
             "renderer did not receive the new world ambient without a model edit");
   for (const auto &output : outputs) {
     const auto &message = std::get<net::Send>(output).message;
-    require(message == Json{{"t", "catalog"}, {"world", {{"ambient_lux", 7}}}},
+    require(message == Json{{"t", "catalog"}, {"world", {{"ambient_lux", 7}, {"ground", nullptr}}}},
             "world ambient edit republished unrelated catalog data");
   }
+}
+void world_ground_publication() {
+  using Json = nlohmann::json;
+  Fixture f;
+  re::State react_state{{4096, 50, 5, 64}};
+  auto &terms = react_state.terms;
+  terms.rows.resize(3);
+  for (TermId id = 1; id < 3; ++id) {
+    terms.rows[id].id = id;
+    terms.rows[id].source = re::Source::Setting;
+  }
+  terms.rows[1].name = "base.outdoor_lux";
+  terms.rows[2].name = "base.ground_model";
+  terms.by_name = {{"base.outdoor_lux", 1}, {"base.ground_model", 2}};
+  const Json surface = {{"albedo", ca::sha256("grass")}, {"patches", ca::sha256("sand")}};
+  f.assets.rows.at(f.models.rows[1].asset).manifest["bindings"]["surface"] = surface;
+  react_state.world_settings.values[1] = Value(90.);
+  require(step::world_view(react_state, f.catalog_state) ==
+              Json{{"ambient_lux", 90.}, {"sun_direction", {0., 0., 1.}}, {"ground", nullptr}},
+          "an unset ground setting must leave the terrain bare");
+  react_state.world_settings.values[2] = Value(std::int64_t{1});
+  const auto world = step::world_view(react_state, f.catalog_state);
+  require(world["ground"]["model"] == 1 &&
+              world["ground"]["material"] == f.models.rows[1].material &&
+              world["ground"]["surface"] == surface,
+          "the ground must carry the named model's current surface binding");
+  react_state.world_settings.values[2] = Value(std::int64_t{99});
+  require(step::world_view(react_state, f.catalog_state)["ground"].is_null(),
+          "a ground setting naming no model must leave the terrain bare");
+
+  net::Profiles profiles;
+  net::put_profile(profiles, {9,
+                              "Ground observer",
+                              {},
+                              {},
+                              net::modes(net::Mode::Watch),
+                              {net::hash_key("ground-fixture")}});
+  net::Sessions sessions(profiles);
+  sessions.accept(net::Connected{101});
+  sessions.accept(net::Control{101, Json{{"t", "hello"},
+                                         {"version", 1},
+                                         {"key", "ground-fixture"},
+                                         {"mode", "watch"},
+                                         {"binary", false}}
+                                        .dump()});
+  std::vector<net::Invocation> requests;
+  std::vector<net::SessionNotice> notices;
+  std::vector<net::SessionOutput> outputs;
+  sessions.drain(requests, notices, outputs);
+  outputs.clear();
+  step::NativeCompletion ground;
+  ground.world_ground_changed = true;
+  step::publish_catalog_changes(sessions, f.models, f.texts, f.terms, f.materials,
+                                {4, 0, 0, 0, 0, 0}, world, ground);
+  sessions.drain(requests, notices, outputs);
+  require(outputs.size() == 1 &&
+              std::get<net::Send>(outputs[0]).message == Json{{"t", "catalog"}, {"world", world}},
+          "a ground change must reach renderers without other catalog rows");
 }
 void benchmark() {
   Fixture f;
@@ -354,19 +433,18 @@ void benchmark() {
   f.publish(index, 0);
   for (unsigned i = 1; i <= 500; ++i)
     bi::view_interest(index, i, {});
-  f.publish(index, 0);
-  require(index.active_processes.size() == 32, "only union-interest processes are sampled");
+  require(f.publish(index, 0).upserts.size() == 32, "only union-interest objects are published");
   std::vector<double> samples;
-  std::size_t sampled = 0;
+  std::size_t sent = 0;
   for (unsigned step = 1; step <= 1000; ++step) {
     auto begin = std::chrono::steady_clock::now();
     auto frame = f.publish(index, step);
     samples.push_back(
         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begin)
             .count());
-    sampled += frame.upserts.size();
+    sent += frame.upserts.size();
   }
-  require(sampled == 32000, "100k offscreen processes cause zero sampling reads");
+  require(sent == 0, "running processes are never resent while they merely run");
   std::sort(samples.begin(), samples.end());
   std::cout << "replication_100k_offscreen_processes_32_visible_500_viewers us p50=" << samples[500]
             << " p95=" << samples[950] << " max=" << samples.back() << '\n';
@@ -375,6 +453,7 @@ int main(int argc, char **argv) {
   descriptions_and_roles();
   interested_processes_and_lifecycle();
   coherent_catalog_publication();
+  world_ground_publication();
   if (argc > 1 && std::string_view(argv[1]) == "--bench")
     benchmark();
   std::cout << "presentation and interested replication checks passed\n";

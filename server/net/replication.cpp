@@ -54,7 +54,16 @@ void states(Wire &wire, const Quantized &row) {
   wire.out.value1b(std::uint8_t(row.states.size()));
   for (auto value : row.states) {
     wire.out.value2b(value.term);
+    wire.out.value1b(value.kind);
     wire.out.value4b(value.value);
+    if (value.kind & ReplicatedValue::Measured)
+      wire.out.value4b(value.measured);
+    if (value.kind & ReplicatedValue::Process) {
+      wire.out.value4b(value.step0);
+      wire.out.value4b(value.rate);
+      wire.out.value4b(value.lo);
+      wire.out.value4b(value.hi);
+    }
   }
 }
 void entity(Wire &wire, std::uint16_t local, const Quantized &row) {
@@ -185,8 +194,9 @@ std::uint32_t pack_rotation(Quat rotation) {
   int shift = 2;
   for (int i = 0; i < 4; ++i)
     if (i != largest) {
-      auto mapped = std::clamp((q[i] * sign / component_range + 1) * .5f, 0.f, 1.f);
-      word |= std::uint32_t(std::lround(mapped * 1023)) << shift;
+      // An exactly zero component must stay zero: otherwise level scenery tilts.
+      const auto mapped = std::clamp(q[i] * sign / component_range, -1.f, 1.f);
+      word |= std::uint32_t(std::lround(mapped * 511) + 512) << shift;
       shift += 10;
     }
   return word;
@@ -198,7 +208,7 @@ Quat unpack_rotation(std::uint32_t word) {
   float sum = 0;
   for (int i = 0; i < 4; ++i)
     if (i != largest) {
-      q[i] = (float((word >> shift) & 1023) / 1023 * 2 - 1) * component_range;
+      q[i] = (float((word >> shift) & 1023) - 512) / 511 * component_range;
       sum += q[i] * q[i];
       shift += 10;
     }

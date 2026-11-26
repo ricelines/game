@@ -12,13 +12,14 @@ void install_catalog(const Json &, amber::react::State &react_state, const catal
                      const catalog::RuntimePins &, react::VmSettings,
                      const std::filesystem::path &asset_root,
                      const std::filesystem::path &script_root, amber::catalog::State &catalog_state,
-                     Symbols &);
+                     Symbols &, float light_site_margin_m = 0);
 void bind_relation_reads(react::RelationsRead &, react::AuthoredRelations &, const react::Terms &,
                          const space::PhysicalRelations &, std::array<TermId, 4> physical_terms);
 void record_seed(record::Journal &journal, const react::Terms &terms, const catalog::Models &models,
                  const catalog::Scripts &scripts, std::span<const Handle> initial, IdentityRead ids,
                  AuthorityRead auth, AttributionRead makers);
-ModelId newcomer_model(const Json &, const catalog::State &, const react::State &);
+ModelId newcomer_model(const Json &, const std::filesystem::path &asset_root, const react::State &,
+                       ModelId);
 lifecycle::Created install_object(const catalog::State &, ObjectState &, ModelId, ObjectInit);
 void provision_body_grants(const Json &installs, const Symbols &, const catalog::State &,
                            const ObjectState &, perm::State &, const NativeCall &);
@@ -51,6 +52,9 @@ inline Quat quaternion(const Json &value) {
 inline Value scalar(const Json &value, const Symbols &symbols) {
   if (value.is_object() && value.size() == 1 && value.contains("object"))
     return Value(symbols.objects.at(value.at("object").get<std::string>()));
+  if (value.is_object() && value.size() == 1 && value.contains("model"))
+    return Value(
+        static_cast<std::int64_t>(symbols.models.at(value.at("model").get<std::string>())));
   if (value.is_boolean())
     return Value(value.get<bool>());
   if (value.is_number_integer())

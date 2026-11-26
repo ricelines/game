@@ -46,7 +46,8 @@ std::optional<NativeCall> finish_handler_segment(std::deque<ExecutionFrame> &, r
                                                  std::size_t event_limit);
 void invalidate_execution(std::deque<ExecutionFrame> &, IdentityRead, const react::ScriptStates &);
 
-NativeCompletion native_mechanics(amber::ObjectState &objects_state,
+NativeCompletion native_mechanics(const amber::catalog::State &catalog_state,
+                                  amber::ObjectState &objects_state,
                                   amber::react::State &react_state,
                                   const amber::perm::State &perm_state,
                                   amber::space::State &space_state,
@@ -57,12 +58,13 @@ NativeCompletion native_construction(amber::ObjectState &objects_state,
                                      amber::react::State &react_state,
                                      amber::perm::State &perm_state, const GeometryAssets &geometry,
                                      amber::space::State &space_state,
-                                     PhysicsDefaults physics_defaults,
+                                     PhysicsDefaults physics_defaults, ModelId newcomer,
                                      react::ConstructionAction operation, const NativeCall &call);
 NativeCompletion native_exchange(amber::ObjectState &objects_state, amber::perm::State &perm_state,
                                  space::State &space_state, const DeliveryTargets &delivery,
                                  const amber::Settings &settings, react::ExchangeAction operation,
-                                 const NativeCall &call, TermId plot_changed);
+                                 const NativeCall &call, TermId plot_changed,
+                                 const net::Profiles &profiles);
 NativeCompletion native_permissions(amber::catalog::State &catalog_state,
                                     const amber::react::State &react_state,
                                     amber::perm::State &perm_state,

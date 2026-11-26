@@ -107,6 +107,8 @@ perm::Rights rights(const Json &row, perm::ScopeKind scope) {
         result |= 2;
       else
         throw std::invalid_argument("wrong avatar right");
+    } else if (scope == perm::ScopeKind::AllLand && name == "land_survey") {
+      result |= perm::survey_right;
     } else if (scope == perm::ScopeKind::AllLand && name.starts_with("land_")) {
       result |= rights(Json::array({name.substr(5)}), perm::ScopeKind::Plot) << 8;
     } else if (scope == perm::ScopeKind::Plot) {

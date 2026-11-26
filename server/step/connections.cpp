@@ -10,7 +10,7 @@ namespace {
 using Json = nlohmann::json;
 Json initial_catalog(const catalog::Models &models, const catalog::ModelTexts &model_text,
                      const react::Terms &terms, const react::Materials &materials,
-                     net::MaterialAppearanceRoles appearance, double world_ambient_lux) {
+                     net::MaterialAppearanceRoles appearance, const Json &world) {
   std::vector<ModelId> model_ids;
   std::vector<TermId> term_ids, material_ids;
   for (const auto &model : models.rows)
@@ -23,7 +23,7 @@ Json initial_catalog(const catalog::Models &models, const catalog::ModelTexts &m
         material_ids.push_back(term.id);
     }
   return {{"t", "catalog"},
-          {"world", {{"ambient_lux", world_ambient_lux}}},
+          {"world", world},
           {"models", net::model_metadata(models, model_text, model_ids)},
           {"terms", net::term_metadata(terms, term_ids)},
           {"materials", net::material_metadata(terms, materials, appearance, material_ids)}};
@@ -106,8 +106,9 @@ connection_notice(const net::SessionNotice &notice, amber::net::State &net_state
           sessions.send(value.session, {{"t", "terrain"},
                                         {"tile_m", settings.space.terrain_tile_m},
                                         {"tiles", space_state.terrain}});
-          sessions.send(value.session, initial_catalog(models, model_text, terms, materials,
-                                                       appearance, outdoor_lux(react_state)));
+          sessions.send(value.session,
+                        initial_catalog(models, model_text, terms, materials, appearance,
+                                        world_view(react_state, catalog_state)));
           auto &row = views.rows[value.session];
           row.player = value.principal.player;
           row.body = value.principal.body;
@@ -219,7 +220,7 @@ void answer_query(amber::net::State &net_state, amber::space::State &space_state
     break;
   case net::ControlKind::Actions:
     reply = net::read_actions(catalog_state, react_state, objects_state, hearing, loaded_settings,
-                              perm_state, now, request);
+                              perm_state, clock, request);
     break;
   case net::ControlKind::Events:
     reply = net::read_events(feed, views, net_state.profiles, settings.sight_m,
@@ -227,6 +228,9 @@ void answer_query(amber::net::State &net_state, amber::space::State &space_state
     break;
   case net::ControlKind::Debug:
     reply = net::read_debug(space, values.identity, now, settings.sight_m, {}, request);
+    break;
+  case net::ControlKind::Assets:
+    reply = net::read_assets(catalog_state.assets, request);
     break;
   default:
     throw std::logic_error("mutation reached query dispatch");

@@ -92,7 +92,11 @@ void read_states(Reader &r, Row &row) {
   auto count = r.integer(1);
   while (count--) {
     const auto term = std::uint16_t(r.integer(2));
+    const auto kind = r.integer(1);
     row.states.emplace(term, r.number());
+    // A measured default follows, then a process's step0, rate, lo and hi.
+    for (int extra = (kind & 2 ? 1 : 0) + (kind & 1 ? 4 : 0); extra; --extra)
+      r.integer(4);
   }
 }
 Row read_entity(Reader &r) {
@@ -172,7 +176,7 @@ nt::Entity entity(std::uint32_t slot = 17) {
   row.position = {1.234f, 2.006f, .126f};
   row.rotation = {};
   row.footprint_m = 1;
-  row.states = {{7, .5f}, {9, 1}};
+  row.states = {{7, 0, .5f}, {9, 0, 1}};
   return row;
 }
 void sent(nt::Replicator &replication, const std::vector<nt::Delivery> &packets) {
@@ -212,13 +216,13 @@ void golden_and_stream_consistency() {
   auto expected = hex("010000000014000000010000001100000001000000"
                       "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
                       "0102030405060708037b000000c90000000d00000003082080"
-                      "0207000000003f09000000803f");
+                      "020700000000003f0900000000803f");
   require(*key == expected, "keyframe differs from labelled little-endian fixture");
   deliver(replication, packets, clients);
   row.position = {1.244f, 2.0001f, .126f};
-  row.states = {{7, .75f}};
+  row.states = {{7, 0, .75f}};
   packets = replication.advance({22, {row}, {}});
-  auto expected_delta = hex("0200000000160000000000000001000000090201000107000000403f");
+  auto expected_delta = hex("020000000016000000000000000100000009020100010700000000403f");
   const auto *change = frame(packets, 1, {0, 0}, 2);
   require(change && *change == expected_delta, "delta differs from position/state fixture");
   deliver(replication, packets, clients);
@@ -316,6 +320,10 @@ void skipped_drop_is_retried_after_partial_batch() {
 }
 void quaternion_accuracy() {
   require(nt::pack_rotation({}) == 0x80200803u, "identity quaternion fixture mismatch");
+  require(nt::unpack_rotation(nt::pack_rotation({})) == Quat{},
+          "identity must round-trip exactly so level surfaces do not tilt");
+  const auto level = nt::unpack_rotation(nt::pack_rotation({0, 0, .6f, .8f}));
+  require(rotate(level, {1000, 0, 0}).z == 0, "yaw-only scenery stays level across a kilometre");
   std::mt19937 random(42);
   std::normal_distribution<float> normal;
   float worst = 0;

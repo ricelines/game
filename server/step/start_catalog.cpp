@@ -69,13 +69,13 @@ void install_scripts(std::vector<PreparedSeedScript> prepared, catalog::Scripts 
 }
 std::vector<catalog::Asset> prepare_assets(const Json &plan, const std::filesystem::path &root,
                                            const catalog::RuntimePins &pins,
-                                           const react::Terms &terms) {
+                                           const react::Terms &terms, float light_site_margin_m) {
   std::vector<catalog::Asset> result;
   std::set<std::string> hashes;
   auto load = [&](const std::string &hash, const std::string &canonical) {
     if (!hashes.insert(hash).second)
       return;
-    auto prepared = catalog::read_asset(root, hash, canonical, pins);
+    auto prepared = catalog::read_asset(root, hash, canonical, pins, light_site_margin_m);
     catalog::resolve_manifest_terms(prepared, terms);
     result.push_back(std::move(prepared));
   };
@@ -131,7 +131,7 @@ void install_catalog(const Json &plan, amber::react::State &react_state,
                      const catalog::Hash &registry, const catalog::RuntimePins &pins,
                      react::VmSettings limits, const std::filesystem::path &asset_root,
                      const std::filesystem::path &script_root, amber::catalog::State &catalog_state,
-                     Symbols &symbols) {
+                     Symbols &symbols, float light_site_margin_m) {
   auto &vm = react_state.vm;
 
   auto &terms = react_state.terms;
@@ -158,15 +158,18 @@ void install_catalog(const Json &plan, amber::react::State &react_state,
     react_state.world_scripts.push_back(
         {id, row.at("space").get<std::string>(), row.value("description", std::string{}), {}});
   }
-  auto prepared_assets = prepare_assets(plan, asset_root, pins, terms);
+  auto prepared_assets = prepare_assets(plan, asset_root, pins, terms, light_site_margin_m);
   import_assets(std::move(prepared_assets), assets);
   install_models(plan, assets, scripts, terms, models, texts, settings, symbols);
+  catalog_state.newcomer_body =
+      symbols.models.at(plan.at("newcomer").at("body_model").get<std::string>());
   for (const auto &script : scripts.rows)
     if (script.id && script.declaration.kind == react::ScriptDeclaration::Kind::Rule)
       react::add_rule(rules, scripts, terms, script.id);
 }
 
-ModelId newcomer_model(const Json &plan, const catalog::State &catalog, const react::State &react) {
+ModelId newcomer_model(const Json &plan, const std::filesystem::path &asset_root,
+                       const react::State &react, ModelId model) {
   const auto &newcomer = plan.at("newcomer");
   const auto name = newcomer.at("body_model").get<std::string>();
   const auto &models = plan.at("models");
@@ -174,16 +177,17 @@ ModelId newcomer_model(const Json &plan, const catalog::State &catalog, const re
       std::ranges::find_if(models, [&](const auto &row) { return row.at("key") == name; });
   if (found == models.end())
     throw std::invalid_argument("unknown newcomer body model");
-  // Initial root models retain their order and ids across catalog revisions and snapshots.
-  auto ordinal = std::distance(models.begin(), found);
-  ModelId model = 0;
-  for (const auto &row : catalog.models.rows)
-    if (row.id && row.part_name.empty() && ordinal-- == 0) {
-      model = row.id;
-      break;
+  // Older saves predate the stored newcomer ID. Recover the original seed allocation once.
+  if (!model) {
+    model = 1;
+    for (auto it = models.begin(); it != found; ++it) {
+      const auto asset = it->at("asset").get<std::string>();
+      if (!catalog::valid_hash(asset))
+        throw std::invalid_argument("invalid start model asset");
+      std::ifstream input(asset_root / asset / "manifest.json");
+      model += 1 + Json::parse(input).at("parts").size();
     }
-  if (!model)
-    throw std::invalid_argument("unknown newcomer body model");
+  }
   if (!newcomer.at("body_installs").is_array())
     throw std::invalid_argument("newcomer body_installs must be an array");
   const auto &schema = react.native_declarations.rows.at(react.terms.by_name.at("engine.install"))

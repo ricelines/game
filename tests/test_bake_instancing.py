@@ -5,9 +5,12 @@ import shutil
 import tomllib
 from pathlib import Path
 
+import numpy as np
 import pytest
-from build123d import Align, Axis, Box, Cylinder
+from build123d import Align, Axis, Box, Cylinder, Solid
 
+from bake.config import load_config
+from bake.gltf import _restore_normal_seams
 from bake.pipeline import _geometry, _mesh, load_native
 from bake.pool import BakePool
 
@@ -15,14 +18,31 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ("collision.bin", "convex.bin", "mesh.bin", "lod0.glb", "lod1.glb", "lod2.glb")
 
 
-@pytest.mark.parametrize("curved", [False, True])
-def test_direct_occt_mesh_matches_build123d_points_winding_and_indices(curved):
-    shape = Cylinder(0.4, 0.8) if curved else Box(0.6, 0.5, 0.4)
+@pytest.mark.parametrize(
+    "shape", [Box(0.6, 0.5, 0.4), Cylinder(0.4, 0.8), Solid.make_cone(0.012, 0.021, 0.76)]
+)
+def test_cad_normals_winding_and_simplified_seams(shape):
     shape = shape.rotate(Axis.X, 23).translate((0.3, -0.7, 1.1))
-    reference_points, triangles = shape.tessellate(0.002)
-    points, indices = _mesh(shape, 0.002)
-    assert points == [list(point) for point in reference_points]
-    assert indices == [index for triangle in triangles for index in triangle]
+    points, normals, indices = _mesh(shape, load_config())
+    points, normals = np.asarray(points, dtype=np.float32), np.asarray(normals)
+    tri = np.asarray(indices).reshape(-1, 3)
+    faces = np.cross(points[tri[:, 1]] - points[tri[:, 0]], points[tri[:, 2]] - points[tri[:, 0]])
+    faces /= np.linalg.norm(faces, axis=1)[:, None]
+    assert np.allclose(np.linalg.norm(normals, axis=1), 1)
+    assert np.min(np.sum(normals[tri] * faces[:, None, :], axis=2)) > 0.95
+    # Reproduce the position welding used by meshoptimizer, including the cap rim.
+    _, first, inverse = np.unique(points, axis=0, return_index=True, return_inverse=True)
+    restored = _restore_normal_seams(points, normals, first[inverse[tri.ravel()]]).reshape(-1, 3)
+    assert np.min(np.sum(normals[restored] * faces[:, None, :], axis=2)) > 0.95
+
+
+def test_taper_preserves_ends_and_has_no_intermediate_rings():
+    points, _, indices = _mesh(Solid.make_cone(0.012, 0.021, 0.76), load_config())
+    assert {round(z, 6) for x, y, z in points} == {0, 0.76}
+    assert len(indices) // 3 < 128
+    for end, radius in [(0, 0.012), (0.76, 0.021)]:
+        ring = [(x, y) for x, y, z in points if abs(z - end) < 1e-6]
+        assert len(ring) >= 16 and all(np.isclose(np.hypot(x, y), radius) for x, y in ring)
 
 
 def test_repeated_part_compile_matches_uncached_bytes_and_keeps_fresh_facts(tmp_path):
@@ -111,3 +131,44 @@ def test_publication_reuses_actual_byte_validation_but_checks_each_manifest(tmp_
         with pytest.raises(ValueError, match="does not match"):
             pool._validate(second, "second", validated)
         assert len(calls) == count
+
+
+def test_viewer_packs_hold_each_assembly_geometry_once(tmp_path):
+    import gzip
+    import struct
+
+    from bake.pool import write_packs
+
+    def asset(name, geometry, parts=None):
+        directory = tmp_path / name
+        directory.mkdir()
+        manifest = {"geometry_hash": geometry * 64, "parts": parts or {}}
+        (directory / "manifest.json").write_text(json.dumps(manifest))
+        for lod in range(3):
+            (directory / f"lod{lod}.glb").write_bytes(f"{name}:{lod}".encode())
+
+    # Two parts share one geometry; the assembly's own geometry comes first.
+    asset("wheel", "b")
+    asset("spare", "b")
+    asset("frame", "c")
+    parts = {name: {"asset": name} for name in ("wheel", "spare", "frame")}
+    asset("cart", "a", parts)
+    write_packs(tmp_path, "cart")
+    for lod in range(3):
+        data = (tmp_path / "cart" / f"pack{lod}.bin").read_bytes()
+        assert gzip.decompress((tmp_path / "cart" / f"pack{lod}.bin.gz").read_bytes()) == data
+        assert data[:4] == b"AMBP"
+        (count,) = struct.unpack_from("<I", data, 4)
+        offset = 8 + count * 36
+        entries = []
+        for index in range(count):
+            geometry = data[8 + index * 36 : 40 + index * 36].hex()
+            (length,) = struct.unpack_from("<I", data, 40 + index * 36)
+            entries.append((geometry[0], data[offset : offset + length].decode()))
+            offset += length
+        assert offset == len(data)
+        assert entries == [("a", f"cart:{lod}"), ("b", f"wheel:{lod}"), ("c", f"frame:{lod}")]
+    # A pack is written once: a later call leaves the published file alone.
+    stamp = (tmp_path / "cart" / "pack0.bin").stat().st_mtime_ns
+    write_packs(tmp_path, "cart")
+    assert (tmp_path / "cart" / "pack0.bin").stat().st_mtime_ns == stamp

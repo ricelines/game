@@ -2,6 +2,7 @@
 #include "replacement_private.hpp"
 
 #include <algorithm>
+#include <set>
 
 namespace amber::step {
 namespace {
@@ -175,7 +176,7 @@ revise_model(amber::ObjectState &objects_state, amber::catalog::State &catalog_s
     return out;
   }
   const auto updated =
-      catalog::update_definition(models, parameters, texts, assets, target, proposal);
+      catalog::update_definition(models, parameters, texts, assets, settings, target, proposal);
   catalog::inherit_definition_settings(settings, updated);
   catalog::project_definition_measurements(measurements, models, parameters, assets, updated,
                                            measurement_roles);
@@ -210,6 +211,87 @@ revise_model(amber::ObjectState &objects_state, amber::catalog::State &catalog_s
   event.credits.push_back({source.author, source.created_s, false});
   out.records.insert(out.records.begin(), std::move(event));
   return out;
+}
+NativeCompletion remove_models(const Objects &objects, catalog::State &catalog, react::State &react,
+                               ModelId newcomer, const NativeCall &call) {
+  const auto *author = std::get_if<PlayerId>(&call.request.caller);
+  std::set<ModelId> requested;
+  for (const auto &name : call.arguments.at("models")) {
+    const auto id = identifier(name, "m:");
+    if (!id || id >= catalog.models.rows.size() || !catalog.models.rows[id].id)
+      throw std::invalid_argument("unknown model: " + name.get<std::string>());
+    if (!author || *author != catalog.models.rows[id].author)
+      return structural_detail::structural_denied("model_author", name.get<std::string>(),
+                                                  "only the author can remove a model",
+                                                  "ask the model author to remove it");
+    requested.insert(id);
+  }
+  if (requested.empty())
+    throw std::invalid_argument("specify at least one model");
+
+  // Variants and definition revisions can share part identities with another model.
+  std::map<ModelId, std::vector<ModelId>> children;
+  const auto collect = [&](ModelId id, const auto &parts) {
+    for (const auto &[name, part] : parts)
+      children[id].push_back(part);
+  };
+  for (const auto &model : catalog.models.rows)
+    collect(model.id, model.parts);
+  for (const auto &block : catalog.parameters.rows)
+    collect(block.model, block.parts);
+  const auto descendants = [&](std::set<ModelId> seeds) {
+    std::vector<ModelId> pending(seeds.begin(), seeds.end());
+    while (!pending.empty()) {
+      auto id = pending.back();
+      pending.pop_back();
+      if (auto it = children.find(id); it != children.end())
+        for (auto part : it->second)
+          if (seeds.insert(part).second)
+            pending.push_back(part);
+    }
+    return seeds;
+  };
+  auto retiring = descendants(requested);
+  std::set<ModelId> retained(objects.model.begin(), objects.model.end());
+  retained.insert(newcomer);
+  retained.insert(ground_model(react));
+  for (const auto &model : catalog.models.rows)
+    if (model.id && (!retiring.contains(model.id) || model.author != *author))
+      retained.insert(model.id);
+  for (auto id : descendants(std::move(retained))) {
+    if (requested.contains(id))
+      throw std::invalid_argument("model still in use: m:" + std::to_string(id));
+    retiring.erase(id);
+  }
+  for (auto &block : catalog.parameters.rows)
+    if (retiring.contains(block.model)) {
+      catalog.baked_measurements.parameter_rows.erase(block.id);
+      block = {};
+    }
+  for (auto id : retiring) {
+    catalog.models.rows[id] = {};
+    catalog.model_text.rows.erase(id);
+    catalog.baked_measurements.rows.erase(id);
+    react.model_settings.rows.erase(id);
+    react::project_model(react.triggers, catalog.models, catalog.scripts, react.terms, id);
+  }
+  NativeCompletion out;
+  out.changed = true;
+  out.result = record::Result::Applied;
+  out.changed_models.assign(retiring.begin(), retiring.end());
+  out.reply = {{"ok", true}, {"effect", "applied"}, {"removed", retiring.size()}};
+  return out;
+}
+void declare_model_removal(react::Terms &terms, react::NativeActions &actions) {
+  catalog::declare_native(
+      actions, terms, "engine.remove_models",
+      "Remove your unused model definitions with their variants and unshared parts.", "", false,
+      {{"type", "object"},
+       {"required", {"models"}},
+       {"additionalProperties", false},
+       {"properties",
+        {{"models", {{"type", "array"}, {"minItems", 1}, {"items", {{"type", "string"}}}}}}}},
+      react::ConstructionAction::RemoveModels);
 }
 TermId declare_model_edit(react::Terms &terms, react::NativeActions &declarations) {
   return catalog::declare_native(

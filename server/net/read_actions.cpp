@@ -196,15 +196,13 @@ net::Reply read_actions(const amber::catalog::State &catalog_state,
                         const amber::react::State &react_state,
                         const amber::ObjectState &objects_state, observe::Hearing &hearing,
                         const amber::Settings &settings, const amber::perm::State &perm_state,
-                        Step now, const net::Invocation &call) {
+                        const amber::step::Clock &clock, const net::Invocation &call) {
+  const auto now = clock.step;
   const auto values = react::value_read(objects_state, catalog_state, react_state);
 
   const auto page_size = settings.actions_page;
   const auto events_per_response = settings.perception.events_per_response;
 
-  auto &models = catalog_state.models;
-  auto &scripts = catalog_state.scripts;
-  auto &instances = react_state.installations;
   auto &native = react_state.native_declarations;
 
   try {
@@ -245,9 +243,10 @@ net::Reply read_actions(const amber::catalog::State &catalog_state,
       }
       result = {{"action", record(found->second)}};
     } else {
-      auto names = !space.empty() ? view_detail::space_action_ids(catalog_state, react_state, space)
-                   : target       ? object_action_ids(models, scripts, instances, values, target)
-                                  : std::vector<TermId>{};
+      auto names =
+          !space.empty() ? view_detail::space_action_ids(catalog_state, react_state, space)
+          : target ? object_action_ids(catalog_state, react_state, values, target, now, clock.hz)
+                   : std::vector<TermId>{};
       if (target_name.empty()) {
         const auto player_ids = player_action_ids(native, values);
         names.insert(names.end(), player_ids.begin(), player_ids.end());

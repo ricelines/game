@@ -141,7 +141,7 @@ void check_operator(net::State &net, perm::State &permissions, catalog::State &c
 void check_joining(const Json &plan, catalog::State &catalog, react::State &react,
                    ObjectState &objects, perm::State &permissions, net::State &net,
                    const Settings &settings, const std::filesystem::path &asset_root) {
-  const auto model = newcomer_model(plan, catalog, react);
+  const auto model = newcomer_model(plan, asset_root, react, catalog.newcomer_body);
   const step::Clock clock{.step = 7, .hz = 20};
   step::State step;
   step.clock = clock;
@@ -250,7 +250,7 @@ void check_joining(const Json &plan, catalog::State &catalog, react::State &reac
                                       permissions, start)
               .changed,
           "the normal model edit must allow removing the newcomer body's script");
-  const auto configured_model = newcomer_model(plan, catalog, react);
+  const auto configured_model = newcomer_model(plan, asset_root, react, catalog.newcomer_body);
   require(configured_model == model,
           "startup must still resolve an edited body model when joining is unavailable");
   const auto profiles_without_script = net.profiles.rows.size(),
@@ -333,6 +333,10 @@ int main(int argc, char **argv) {
                 "Port Zero",
             "a start-file object keeps the name it declares");
     install_properties(plan, symbols, react_state, 0, 20);
+    const auto ground = step::world_view(react_state, catalog_state).at("ground");
+    require(!ground.is_null() && ground.at("model") == symbols.models.at("lawn") &&
+                ground.at("surface").contains("albedo"),
+            "the start world dresses its terrain in the Lawn's surface");
     react::AuthoredRelations &relations = react_state.authored_relations;
     react::DeferredEffects initial;
     install_relations(plan, symbols, terms, relations, initial);
@@ -369,14 +373,16 @@ int main(int argc, char **argv) {
     for (const auto &lot : plan.at("land").at("lots"))
       if (lot.at("owner") != 0)
         owned_lots.push_back(lot);
-    require(owned_lots == Json::array({{{"owner", 2}, {"at", {8, 50}}},
-                                       {{"owner", 2}, {"at", {24, 50}}},
-                                       {{"owner", 3}, {"at", {40, 50}}},
-                                       {{"owner", 4}, {"at", {56, 50}}},
-                                       {{"owner", 5}, {"at", {-16, 50}}},
-                                       {{"owner", 6}, {"at", {-32, 50}}},
-                                       {{"owner", 7}, {"at", {-48, 50}}}}),
-            "seeded residents own the specified lots, including both cafe lots");
+    require(owned_lots.size() == 6, "each seeded resident has a lot");
+    const auto cafe = symbols.objects.at("cafe.entry");
+    const auto &entrance = objects.position[cafe.slot()];
+    const auto *site = perm::plot_at(plots, entrance);
+    require(site && site->bounds == std::array<float, 4>{-96, 24, 88, 160} && site->owner == 2 &&
+                perm::public_frontage(plots, site->bounds, 4) == "street",
+            "the cafe entrance sits on a single landmark lot with direct Street frontage");
+    require(perm::plot_at(plots, {entrance.x, 23, 0})->kind == perm::PlotKind::Street &&
+                perm::plot_at(plots, {entrance.x, 24, 0})->id == site->id,
+            "walking north from the station reaches the cafe before any other lot");
     for (const auto &lot : plan.at("land").value("lots", Json::array())) {
       const auto at = lot.at("at").get<std::array<float, 2>>();
       const auto found = std::ranges::find_if(plots.rows, [&](const auto &plot) {
@@ -394,7 +400,7 @@ int main(int argc, char **argv) {
     money_plan["balances"].push_back({{"holder", "group:2"}, {"amount", 25}});
     install_money(money_plan, symbols, identity(objects), authority(std::as_const(objects)),
                   players, groups, ledger);
-    require(perm::balance(ledger, perm::Account::player(2)) == 1000 &&
+    require(perm::balance(ledger, perm::Account::player(2)) == 16000 &&
                 perm::balance(ledger, perm::Account::group(2)) == 25 &&
                 perm::balance(ledger, perm::Account::player(1)) == 0,
             "startup aliased an object or group account to its controller's player wallet");

@@ -8,12 +8,13 @@ void plot_changed(NativeCompletion &out, std::span<const perm::PlotHolder> holde
                   const NativeCall &call, const PlotChange &change) {
   std::vector<EventField> value{{"op", std::string(change.op)},
                                 {"plot", Value(std::int64_t(change.plot.id))},
+                                {"auction_pool", Value(change.plot.auction_pool)},
                                 {"other", Value(std::int64_t(change.other ? change.other->id : 0))},
                                 {"owner", "p:" + std::to_string(change.plot.owner)},
                                 {"old_owner", "p:" + std::to_string(change.old_owner)},
                                 {"area", Value(double(change.area))},
                                 {"other_area", Value(double(change.other_area))}};
-  value.reserve(14 + 7 * (change.other.has_value() + change.old.has_value()));
+  value.reserve(value.size() + 7 * (1 + change.other.has_value() + change.old.has_value()));
   const auto append = [&](std::string_view prefix, const perm::PlotFacts &plot) {
     const auto key = [&](std::string_view name) { return std::string(prefix) + std::string(name); };
     const auto &b = plot.bounds;
@@ -36,6 +37,12 @@ void plot_changed(NativeCompletion &out, std::span<const perm::PlotHolder> holde
         sent.emplace(holder.id, holder.installed_on.bits).second)
       out.effects.ordered.emplace_back(react::EventWork{holder.installed_on, call.request.target,
                                                         event, value, call.origin, holder.id});
+}
+bool architect(const net::Profiles &profiles, perm::Holder holder) {
+  if (holder.kind != perm::HolderKind::Player || !holder.id || holder.id >= profiles.rows.size())
+    return false;
+  const auto &roles = profiles.rows[holder.id].roles;
+  return std::ranges::find(roles, "architect") != roles.end();
 }
 perm::Holder actor(const step::NativeCall &call) {
   if (const auto *player = std::get_if<PlayerId>(&call.request.caller))
@@ -118,6 +125,9 @@ step::NativeCompletion denied(perm::Reason why, std::string need, std::string on
   case perm::Reason::OfferGone:
   case perm::Reason::StaleGoods:
     fix = "choose currently available goods or an active offer";
+    break;
+  case perm::Reason::ProtectedGoods:
+    fix = "leave the public fixture in place";
     break;
   case perm::Reason::NotGoods:
     fix = "choose an object that is not a player body";

@@ -15,37 +15,34 @@ template <class T> void erase_member(T &index, net::Cell cell, std::uint64_t h) 
   if (it->second.empty())
     index.erase(it);
 }
-bool process(const react::Processes &processes, Handle h, std::span<const TermId> terms,
-             std::optional<std::pair<Step, double>> time = {}) {
-  for (auto term : terms)
-    if (term < processes.size())
-      if (const auto *p = processes[term].get(h.slot())) {
-        if (p->rate == 0)
-          continue;
-        if (!time)
-          return true;
-        auto value = react::process_value(*p, time->first, time->second);
-        if ((p->rate > 0 && value < p->hi) || (p->rate < 0 && value > p->lo))
-          return true;
-      }
-  return false;
+std::optional<ReplicatedValue> replicated_value(const react::ValueRead &values, Handle h,
+                                                TermId term, Step now, double hz) {
+  const auto answer = react::read(values, h, term, now, hz);
+  if (!answer.present)
+    return {};
+  ReplicatedValue result{std::uint16_t(term)};
+  result.value = float(answer.value.numeric());
+  const auto *p = term < values.processes.size() ? values.processes[term].get(h.slot()) : nullptr;
+  if (p && p->rate != 0) {
+    // Sent once with its parameters; the viewer evaluates it as it draws.
+    result.kind |= ReplicatedValue::Process;
+    result.value = float(p->v0);
+    result.step0 = std::uint32_t(p->step0);
+    result.rate = float(p->rate);
+    result.lo = float(p->lo);
+    result.hi = float(p->hi);
+  }
+  if (const auto &definition = values.terms.rows[term]; react::measured_default(definition))
+    if (const auto measured = react::read_measured(values, h, definition); measured.present) {
+      result.kind |= ReplicatedValue::Measured;
+      result.measured = float(measured.value.numeric());
+    }
+  return result;
 }
 void queue(ReplicationIndex &index, std::uint64_t bits) {
   if (auto row = index.rows.find(bits); row != index.rows.end() && !row->second.queued) {
     row->second.queued = true;
     index.dirty.push_back(bits);
-  }
-}
-void process_membership(ReplicationIndex &index, Handle h, bool active) {
-  auto &row = index.rows.at(h.bits);
-  if (row.process)
-    erase_member(index.process_cells, row.cell, h.bits);
-  index.active_processes.erase(h.bits);
-  row.process = active;
-  if (active) {
-    index.process_cells[row.cell].insert(h.bits);
-    if (index.viewers.contains(row.cell))
-      index.active_processes.insert(h.bits);
   }
 }
 ReplicationIndex::Asset asset(const catalog::Asset &a) {
@@ -72,8 +69,6 @@ void interest_count(ReplicationIndex &index, net::Cell cell, int change) {
     if (auto members = index.cells.find(cell); members != index.cells.end())
       for (auto bits : members->second)
         queue(index, bits);
-    if (auto running = index.process_cells.find(cell); running != index.process_cells.end())
-      index.active_processes.insert(running->second.begin(), running->second.end());
   } else {
     auto count = index.viewers.find(cell);
     if (--count->second != 0)
@@ -82,9 +77,6 @@ void interest_count(ReplicationIndex &index, net::Cell cell, int change) {
     if (auto members = index.cells.find(cell); members != index.cells.end())
       for (auto bits : members->second)
         queue(index, bits);
-    if (auto running = index.process_cells.find(cell); running != index.process_cells.end())
-      for (auto h : running->second)
-        index.active_processes.erase(h);
   }
 }
 } // namespace
@@ -103,12 +95,10 @@ void register_replication(ReplicationIndex &index, Handle h, IdentityRead identi
   if (auto old = index.rows.find(h.bits); old != index.rows.end()) {
     published |= old->second.published;
     erase_member(index.cells, old->second.cell, h.bits);
-    process_membership(index, h, false);
   }
-  index.rows[h.bits] = {effective.hash, cell, false, published, {}};
+  index.rows[h.bits] = {effective.hash, cell, published};
   index.cells[cell].insert(h.bits);
   queue(index, h.bits);
-  process_membership(index, h, process(values.processes, h, binding.replicated));
 }
 void moved(ReplicationIndex &index, Handle h, TransformRead transforms) {
   auto found = index.rows.find(h.bits);
@@ -119,24 +109,19 @@ void moved(ReplicationIndex &index, Handle h, TransformRead transforms) {
   auto cell = net::replication_cell(transforms.position[h.slot()], binding.footprint_m,
                                     index.settings.cell_m);
   if (cell != row.cell) {
-    bool was_process = row.process;
-    process_membership(index, h, false);
     erase_member(index.cells, row.cell, h.bits);
     row.cell = cell;
     index.cells[cell].insert(h.bits);
-    process_membership(index, h, was_process);
   }
   queue(index, h.bits);
 }
-void value_changed(ReplicationIndex &index, Handle h, TermId term,
-                   const react::Processes &processes) {
+void value_changed(ReplicationIndex &index, Handle h, TermId term) {
   auto found = index.rows.find(h.bits);
   if (found == index.rows.end())
     return;
   const auto &terms = index.assets.at(found->second.asset).replicated;
   if (std::ranges::find(terms, term) == terms.end())
     return;
-  process_membership(index, h, process(processes, h, terms));
   queue(index, h.bits);
 }
 void changed(ReplicationIndex &index, Handle h) {
@@ -146,7 +131,6 @@ void retire_replication(ReplicationIndex &index, Handle h) {
   auto it = index.rows.find(h.bits);
   if (it == index.rows.end())
     return;
-  process_membership(index, h, false);
   erase_member(index.cells, it->second.cell, h.bits);
   if (it->second.published)
     index.removed.insert(h.bits);
@@ -178,9 +162,6 @@ net::Publication publication(ReplicationIndex &index, IdentityRead identity,
                              TransformRead transforms, const react::ValueRead &values, Step now,
                              double hz) {
   auto due = index.dirty;
-  for (auto h : index.active_processes)
-    if (index.rows.at(h).sampled != now)
-      due.push_back(h);
   std::sort(due.begin(), due.end());
   due.erase(std::unique(due.begin(), due.end()), due.end());
   net::Publication result{std::uint32_t(now), {}, {}};
@@ -208,16 +189,11 @@ net::Publication publication(ReplicationIndex &index, IdentityRead identity,
                        a.faces_motion,
                        {}};
     entity.states.reserve(a.replicated.size());
-    for (auto term : a.replicated) {
-      auto answer = react::read(values, h, term, now, hz);
-      if (answer.present)
-        entity.states.push_back({std::uint16_t(term), float(answer.value.numeric())});
-    }
+    for (auto term : a.replicated)
+      if (auto value = replicated_value(values, h, term, now, hz))
+        entity.states.push_back(*value);
     result.upserts.push_back(std::move(entity));
     row.published = true;
-    row.sampled = now;
-    if (row.process && !process(values.processes, h, a.replicated, std::pair{now, hz}))
-      process_membership(index, h, false);
   }
   for (auto bits : index.removed)
     result.removed.push_back({bits});

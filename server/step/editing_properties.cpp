@@ -137,7 +137,8 @@ step::NativeCompletion world_setting(const step::NativeCall &call, react::State 
           dirty(out, object, term);
       react::reconcile_priority(values, react_state, {react::SettingKey::Scope::World, 0, term},
                                 out.effects, call.step, call.hz);
-      out.effects.ordered.emplace_back(react::EventWork{{}, {}, term, value.value_or(Value{}), {}});
+      out.effects.ordered.emplace_back(
+          react::EventWork{{}, {}, term, value ? world.effective(term, *value) : Value{}, {}});
       out.changed = true;
     }
     out.effects.changed = out.changed;

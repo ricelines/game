@@ -152,6 +152,49 @@ void protocol() {
           "event detail projection must be a boolean");
   require(!validate_debug({{"kind", "nav"}, {"around", {0, "x", 0}}}).empty(),
           "numeric diagnostics");
+  const std::string hash(64, 'a');
+  const auto described = parse(R"({"t":"assets","id":3,"hashes":[")" + hash + R"("]})");
+  require(described.error.empty() &&
+              std::get<Request>(described.message).kind == ControlKind::Assets,
+          "viewers ask the server to describe assets");
+  require(validate_assets({{"hashes", {hash}}}).empty(), "asset description request");
+  require(!validate_assets({{"hashes", Json::array()}}).empty() &&
+              !validate_assets({{"hashes", {"A" + hash.substr(1)}}}).empty() &&
+              !validate_assets({{"hashes", {hash}}, {"extra", 1}}).empty(),
+          "asset description requests name lowercase content hashes only");
+}
+void assets_describe_geometry_and_its_pack() {
+  catalog::Assets assets;
+  const std::string root(64, 'a'), part(64, 'b'), missing(64, 'c');
+  const Json bindings = {{"surface", {{"albedo", std::string(64, 'd')}}}};
+  const auto manifest = [&](std::string geometry) {
+    return Json{{"geometry_hash", geometry},
+                {"lods", {{{"triangles", 30}}, {{"triangles", 12}}, {{"triangles", 4}}}},
+                {"bindings", bindings}};
+  };
+  auto &whole = assets.rows[root];
+  whole.hash = root;
+  whole.minimum = {-1, -2, 0};
+  whole.maximum = {1, 2, 3};
+  whole.manifest = manifest(std::string(64, 'e'));
+  auto &piece = assets.rows[part];
+  piece.hash = part;
+  piece.parent_asset = root;
+  piece.manifest = manifest(std::string(64, 'f'));
+  Invocation call;
+  call.request.fields = {{"hashes", {root, part, missing}}};
+  const auto reply = read_assets(assets, call).fields;
+  const auto &described = reply.at("assets");
+  require(described.at(root).at("pack") == root && described.at(part).at("pack") == root,
+          "a part's geometry travels in its assembly's pack");
+  require(described.at(root).at("geometry") == std::string(64, 'e') &&
+              described.at(root).at("triangles") == Json({30, 12, 4}) &&
+              described.at(root).at("bounds").at("min") == Json({-1.0, -2.0, 0.0}) &&
+              described.at(root).at("bounds").at("max") == Json({1.0, 2.0, 3.0}) &&
+              described.at(root).at("bindings") == bindings,
+          "a description carries what a viewer needs before fetching geometry");
+  require(reply.at("unknown") == Json({missing}) && !described.contains(missing),
+          "unknown assets are reported rather than invented");
 }
 void joining_uses_the_existing_session() {
   auto p = profiles();
@@ -392,6 +435,7 @@ void persistence_and_key_files() {
 int main() {
   try {
     protocol();
+    assets_describe_geometry_and_its_pack();
     joining_uses_the_existing_session();
     operator_admission_is_not_a_player_session();
     authentication_and_presentation();

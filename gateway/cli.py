@@ -5,7 +5,6 @@ import asyncio
 import json
 import os
 import sys
-from base64 import b64encode
 from pathlib import Path
 
 from aiohttp import ClientSession
@@ -60,7 +59,7 @@ def parser():
     for name in ("look", "inspect", "actions", "do", "cancel"):
         commands.choices[name].add_argument("--events-limit", type=int)
     submit = commands.add_parser("submit")
-    submit.add_argument("kind", choices=("model", "script"))
+    submit.add_argument("kind", choices=("model", "script", "image"))
     submit.add_argument("file", type=Path)
     submit.add_argument("--params", type=json.loads, default={})
     submit.add_argument("--material")
@@ -108,20 +107,10 @@ async def join_world(options):
     try:
         with os.fdopen(fd, "w") as key_file:
             os.fchmod(key_file.fileno(), 0o600)
-            credential = os.environ.get("AMBERGRIS_JOIN_AUTH")
-            headers = (
-                {"Authorization": "Basic " + b64encode(credential.encode()).decode()}
-                if credential
-                else {}
-            )
             async with ClientSession() as client:
                 async with client.post(
-                    options.gateway.rstrip("/") + "/join",
-                    json={"name": options.name},
-                    headers=headers,
+                    options.gateway.rstrip("/") + "/join", json={"name": options.name}
                 ) as response:
-                    if response.status == 401:
-                        return {"error": "unauthorized", "status": 401}
                     result = await response.json()
             if "key" in result:
                 key_file.write(result.pop("key") + "\n")
@@ -187,8 +176,9 @@ async def run(options):
     async with ClientSession(headers=headers) as client:
 
         async def request(method, path, body=None):
+            payload = {"data": body} if isinstance(body, bytes) else {"json": body}
             async with client.request(
-                method, options.gateway.rstrip("/") + path, json=body
+                method, options.gateway.rstrip("/") + path, **payload
             ) as response:
                 raw = await response.text()
                 try:
@@ -224,6 +214,8 @@ async def run(options):
         if options.command == "variant":
             body = {"model": options.model, "params": options.params}
             path = "/bake/variants"
+        elif options.command == "submit" and options.kind == "image":
+            return await request("POST", "/bake/images", options.file.read_bytes())
         elif options.command == "edit-model":
             body = {"model": options.model, "source": options.file.read_text()}
             path = "/bake/edits"

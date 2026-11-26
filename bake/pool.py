@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import queue
@@ -20,6 +21,48 @@ from pathlib import Path
 from bake.config import ROOT, load_config
 from bake.parameters import asset_hash, resolve
 from bake.sandbox import SandboxUnavailable, cgroup_probe
+
+
+def write_packs(assets: Path, identity: str) -> None:
+    """Pack an assembly's geometry for viewers: one file per level of detail.
+
+    A pack holds the assembly's own geometry and its parts', each geometry once,
+    so a viewer fetches one file where it would fetch one per part. Layout,
+    little-endian: b"AMBP", u32 count, count x (32-byte geometry hash, u32 length),
+    then the GLB bodies in that order. Packs are written once, beside a gzip copy.
+    """
+    root = assets / identity
+    manifest = json.loads((root / "manifest.json").read_text())
+    members = [root] + [
+        assets / child for child in dict.fromkeys(p["asset"] for p in manifest["parts"].values())
+    ]
+    geometries = [
+        (json.loads((member / "manifest.json").read_text())["geometry_hash"], member)
+        for member in members
+    ]
+    for lod in range(3):
+        target = root / f"pack{lod}.bin"
+        if target.exists():
+            continue
+        bodies = {}
+        for geometry, member in geometries:
+            if geometry not in bodies:
+                bodies[geometry] = (member / f"lod{lod}.glb").read_bytes()
+        index = b"".join(
+            bytes.fromhex(geometry) + struct.pack("<I", len(body))
+            for geometry, body in bodies.items()
+        )
+        data = b"AMBP" + struct.pack("<I", len(bodies)) + index + b"".join(bodies.values())
+        # The compressed copy lands first, so a present pack always has one.
+        for path, content in (
+            (target.with_name(target.name + ".gz"), gzip.compress(data, 6, mtime=0)),
+            (target, data),
+        ):
+            with tempfile.NamedTemporaryFile(dir=root, delete=False) as temporary:
+                temporary.write(content)
+            staged = Path(temporary.name)
+            staged.chmod(0o644)
+            staged.replace(path)
 
 
 def _readline(process, timeout):
@@ -271,19 +314,23 @@ class BakePool:
         # Validate bytes once in this publication, never trust an authored ID.
         validated = {}
         self._validate(directory, expected, validated)
-        for name, part in manifest["parts"].items():
+        # Identical parts share the asset named after the first of them.
+        names = {}
+        for name in manifest["parts"]:
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name):
                 raise ValueError("Invalid child path")
-            child_hash = hashlib.sha256(f"{expected}\0part\0{name}".encode()).hexdigest()
-            if part["asset"] != child_hash:
+            names[hashlib.sha256(f"{expected}\0part\0{name}".encode()).hexdigest()] = name
+        for child_hash in dict.fromkeys(part["asset"] for part in manifest["parts"].values()):
+            if child_hash not in names:
                 raise ValueError("Invalid child identity")
-            child_dir = directory / "parts" / name
+            child_dir = directory / "parts" / names[child_hash]
             self._validate(child_dir, child_hash, validated)
             self._install(child_dir, child_hash, request["source"])
         shutil.rmtree(directory / "parts", ignore_errors=True)
         for filename in ("result.json", "job.log"):
             (directory / filename).unlink(missing_ok=True)
         self._install(directory, expected, request["source"])
+        write_packs(self.assets, expected)
         shutil.rmtree(job_directory)
         return {
             "job": request["job"],
@@ -336,6 +383,7 @@ class BakePool:
                         )
                         if (self.assets / candidate).exists():
                             manifest = self._validate(self.assets / candidate, candidate)
+                            write_packs(self.assets, candidate)
                             self._cache[key] = {
                                 "status": "done",
                                 "hash": candidate,

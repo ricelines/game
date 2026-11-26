@@ -243,27 +243,56 @@ void refresh_rule_reactions(const ObjectState &objects_state, const catalog::Sta
                               discover);
 }
 
+ModelId ground_model(const react::State &state) {
+  const auto term = state.terms.by_name.find("base.ground_model");
+  if (term == state.terms.by_name.end())
+    return 0;
+  const auto value = state.world_settings.values.find(term->second);
+  if (value == state.world_settings.values.end() || !value->second.is_numeric())
+    return 0;
+  const auto id = value->second.numeric();
+  return id >= 1 ? static_cast<ModelId>(id) : 0;
+}
+nlohmann::json world_view(const react::State &react_state, const catalog::State &catalog_state) {
+  nlohmann::json ground = nullptr;
+  const auto id = ground_model(react_state);
+  const auto &models = catalog_state.models.rows;
+  if (id < models.size() && models[id].id) {
+    const auto &model = models[id];
+    const auto asset = catalog_state.assets.rows.find(model.asset);
+    const auto &bindings = asset == catalog_state.assets.rows.end()
+                               ? nlohmann::json::object()
+                               : asset->second.manifest.value("bindings", nlohmann::json::object());
+    ground = {{"model", id},
+              {"material", model.material},
+              {"surface", bindings.value("surface", nlohmann::json::object())}};
+  }
+  const auto sun = react_state.world_settings.sun_direction;
+  return {{"ambient_lux", outdoor_lux(react_state)},
+          {"sun_direction", {sun.x, sun.y, sun.z}},
+          {"ground", ground}};
+}
 void publish_catalog_changes(net::Sessions &sessions, const catalog::Models &models,
                              const catalog::ModelTexts &texts, const react::Terms &terms,
                              const react::Materials &materials,
-                             net::MaterialAppearanceRoles appearance, double world_ambient_lux,
+                             net::MaterialAppearanceRoles appearance, const nlohmann::json &world,
                              NativeCompletion &out) {
   unique(out.changed_models);
   unique(out.changed_terms);
   unique(out.changed_materials);
-  if (out.world_ambient_changed)
-    sessions.broadcast({{"t", "catalog"}, {"world", {{"ambient_lux", world_ambient_lux}}}});
+  if (out.world_ambient_changed || out.world_ground_changed)
+    sessions.broadcast({{"t", "catalog"}, {"world", world}});
   if (!out.changed_models.empty())
     sessions.broadcast({{"t", "catalog"},
-                        {"world", {{"ambient_lux", world_ambient_lux}}},
+                        {"world", world},
                         {"models", net::model_metadata(models, texts, out.changed_models)}});
   if (!out.changed_terms.empty())
     sessions.broadcast({{"t", "catalog"},
-                        {"world", {{"ambient_lux", world_ambient_lux}}},
+                        {"world", world},
                         {"terms", net::term_metadata(terms, out.changed_terms)}});
   if (!out.changed_materials.empty())
     sessions.broadcast({{"t", "catalog"},
-                        {"world", {{"ambient_lux", world_ambient_lux}}},
+                        {"world", world},
                         {"materials", net::material_metadata(terms, materials, appearance,
                                                              out.changed_materials)}});
 }

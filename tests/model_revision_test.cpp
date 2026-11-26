@@ -92,7 +92,8 @@ void preserved_defaults_and_variants() {
           "default adopts new defaults and explicit values map to their actual baked variant");
   const auto old_model = f.models.rows[1];
   const auto old_count = f.parameters.rows.size();
-  const auto edited = update_definition(f.models, f.parameters, f.texts, f.assets, 1, 4);
+  const auto edited =
+      update_definition(f.models, f.parameters, f.texts, f.assets, f.settings, 1, 4);
   inherit_definition_settings(f.settings, edited);
   require(edited.changed && edited.parameters.size() == 2 && edited.models.size() == 4,
           "direct edit deduplicates shared nested child definitions");
@@ -121,9 +122,50 @@ void preserved_defaults_and_variants() {
   require(measured.rows.at(1).volume == 2 && measured.parameter_rows.at(1).volume == 4 &&
               measured.rows.contains(retained) && measured.rows.contains(pin),
           "new measured facts cover current root, children and explicit parameter blocks");
-  const auto unchanged = update_definition(f.models, f.parameters, f.texts, f.assets, 1, 4);
+  const auto unchanged =
+      update_definition(f.models, f.parameters, f.texts, f.assets, f.settings, 1, 4);
   require(!unchanged.changed && unchanged.models.empty(),
           "repeating the current definition does not create extra child identities");
+}
+void restore_shares_equivalent_leaves() {
+  Fixture f;
+  ObjectState world;
+  f.parameters.rows.resize(1);
+  auto &root = f.models.rows[1];
+  root.parts = {{"left", 2}, {"middle", 3}, {"right", 5}, {"private", 6}, {"bright", 7}};
+  for (auto [name, id] : root.parts) {
+    auto leaf = f.models.rows[2];
+    leaf.id = id;
+    leaf.parts.clear();
+    leaf.part_name = name;
+    f.models.rows[id] = leaf;
+    f.texts.rows[id] = {name, "A pane", {}};
+    f.settings.rows[id] = {{99, Value(2.0)}};
+  }
+  f.models.rows[6].everyone = true;
+  f.settings.rows[7][99] = Value(3.0);
+  auto placed = lifecycle::instantiate(
+      world.objects, world.parts, world.declared_parts,
+      {1, 0, 4, {{"middle", 3, 4, {1, 2, 3}, {}}, {"right", 5, 4, {4, 5, 6}, {}}}}, {});
+  const auto before = world.objects.position;
+  // A separately placed copy still relies on this exact definition.
+  ObjectInit standalone_part{};
+  standalone_part.model = 5;
+  const auto standalone = create(world.objects, standalone_part);
+  share_saved_parts(f.catalog_state, world, f.settings);
+  require(root.parts.at("left") == 2 && root.parts.at("middle") == 2 &&
+              root.parts.at("right") == 2 && root.parts.at("private") == 6 &&
+              root.parts.at("bright") == 7,
+          "equivalent named leaves share a model while distinct permissions and settings survive");
+  require(!f.models.rows[3].id && !f.settings.rows.contains(3) && !f.texts.rows.contains(3) &&
+              f.models.rows[5].id == 5 && world.objects.model[standalone.slot()] == 5,
+          "only unreachable duplicate definitions are retired");
+  for (auto handle : placed.objects)
+    require(identity(world.objects).valid(handle) &&
+                world.objects.position[handle.slot()] == before[handle.slot()],
+            "saved handles and poses survive sharing");
+  require(world.objects.model[placed.objects.back().slot()] == 2,
+          "placed child uses the surviving definition");
 }
 void missing_parameter_rejects_before_writes() {
   Fixture f;
@@ -131,7 +173,7 @@ void missing_parameter_rejects_before_writes() {
   f.assets.rows.at(f.parameters.rows[2].asset).canonical_params =
       f.parameters.rows[2].canonical_params;
   const auto old_hash = f.models.rows[1].asset;
-  rejects([&] { update_definition(f.models, f.parameters, f.texts, f.assets, 1, 4); },
+  rejects([&] { update_definition(f.models, f.parameters, f.texts, f.assets, f.settings, 1, 4); },
           "a missing baked parameter set is not guessed");
   require(f.models.rows[1].asset == old_hash && f.models.rows.size() == 9 &&
               f.parameters.rows.size() == 3,
@@ -148,12 +190,14 @@ void dropped_keys_and_new_defaults() {
   }
   f.models.rows[4].canonical_params = R"({"added":5})";
   f.parameters.rows[2].canonical_params = R"({"added":5})";
-  const auto edited = update_definition(f.models, f.parameters, f.texts, f.assets, 1, 4);
+  const auto edited =
+      update_definition(f.models, f.parameters, f.texts, f.assets, f.settings, 1, 4);
   require(edited.changed && f.parameters.rows[1].canonical_params == R"({"added":5})",
           "removed keys are dropped and new keys use actual source defaults");
 }
 } // namespace
 int main() {
+  restore_shares_equivalent_leaves();
   try {
     preserved_defaults_and_variants();
     missing_parameter_rejects_before_writes();

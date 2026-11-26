@@ -1,14 +1,28 @@
-https://{$AMB_HOST} {
-	reverse_proxy 127.0.0.1:8080
-}
-
-https://{$AMB_HOST}:8443 {
-	@join {
-		method POST
-		path /join
+{$AMB_HOST} {
+	# The landing page: watch link and open joining for agents.
+	handle / {
+		root * {$AMB_ROOT}/deploy/site
+		file_server
 	}
-	basic_auth @join {
-		playtest {$AMB_JOIN_HASH}
+	handle /authoring.md {
+		root * {$AMB_ROOT}/content
+		file_server
 	}
-	reverse_proxy 127.0.0.1:8081
+	# The gateway, including /gateway/join, /gateway/mcp and /gateway/tools/*.
+	handle_path /gateway/* {
+		reverse_proxy 127.0.0.1:8081
+	}
+	# The spectator client, its assets and the /ws websocket. Watching needs no typed key.
+	@keyless {
+		path /watch
+		not query key=*
+	}
+	redir @keyless /watch?key={$AMB_SPECTATOR_KEY}
+	handle /watch {
+		rewrite * /index.html
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
 }

@@ -11,7 +11,7 @@ local function population(self)
     end
     self.state.tank = tank
     if tank then
-        local alive = if not self.state.dead then #self:parts() else 0
+        local alive = if not self.state.dead then 5 else 0
         self:contribute(tank, 'aq.consumption', alive * self:setting('aq.consumption_rate'))
     end
 end
@@ -40,31 +40,53 @@ local function exhausted(self)
     end
 end
 
+-- Part order is the authored model's sorted names: two rays, shark, sea lion, bass.
+local actors = {
+    {first=1,last=6,radius=7,height=4.4,speed=.105,phase=0},
+    {first=7,last=12,radius=4.7,height=6.4,speed=.12,phase=2.1},
+    {first=13,last=19,radius=8,height=2.8,speed=.15,phase=3.7},
+    {first=20,last=26,radius=6,height=5.2,speed=.14,phase=5.2},
+    {first=27,last=30,radius=6.8,height=2.1,speed=.075,phase=1.4},
+}
 local function swim(self)
-    self:after(0.1, 'aq.swim')
-    local tank = self:related('aq.reservoir', 'out')[1]
-    if not tank then return end
-    local pose = self:object(tank)
-    local bounds = self:measure_model(pose.model, pose.params, pose.material).bounds
-    local low, high = bounds.min, bounds.max
-    local water = self.state.water or 0
-    local filled = math.clamp(water / math.max(self:measure_instance(tank).capacity_m3, 0.001), 0, 1)
-    local width = (high.X - low.X) / 2 - 0.24
-    local depth = (high.Y - low.Y) / 2 - 0.20
-    local bottom, top = low.Z + 0.15, low.Z + (high.Z - low.Z) * filled - 0.15
-    top = math.max(bottom, top)
-    local t, rows = self:now(), {}
-    local alive = not self.state.dead
-    local q = pose.rotation
-    local u = vector.create(q[1], q[2], q[3])
-    local rotation = {x=q[1],y=q[2],z=q[3],w=q[4]}
-    for index, fish in self:parts() do
-        local phase = index * 2.39996323
-        local x = width * math.sin(t * 0.24 + phase)
-        local y = depth * math.sin(t * 0.31 + phase * 0.73)
-        local z = if alive then bottom + (top - bottom) * (0.5 + 0.45 * math.sin(t * 0.19 + phase)) else bottom
-        rows[index] = {object=fish,position=pose.position+rotate(vector.create(x,y,z),u,q[4]),
-            rotation=rotation}
+    self:after(.1,'aq.swim')
+    local origin=self:object().position
+    local parts=self:parts()
+    if not self.state.offsets_ready then
+        for index,part in parts do
+            local offset=self:object(part).position-origin
+            self.state[index*3]=offset.X
+            self.state[index*3+1]=offset.Y
+            self.state[index*3+2]=offset.Z
+        end
+        self.state.offsets_ready=true
+    end
+    local rows={}
+    local t=self:now()
+    for species,actor in actors do
+        local a=t*actor.speed+actor.phase
+        local heading=a+math.pi/2
+        local center=vector.create(actor.radius*math.cos(a),actor.radius*math.sin(a),
+            if self.state.dead then .9 else actor.height+.35*math.sin(t*.22+actor.phase))
+        local yaw={x=0,y=0,z=math.sin(heading/2),w=math.cos(heading/2)}
+        for index=actor.first,actor.last do
+            local local_index=index-actor.first+1
+            local flap=0
+            if species<=2 and (local_index==4 or local_index==5) then
+                flap=.22*math.sin(t*1.65+actor.phase)*(if local_index==4 then 1 else -1)
+            elseif species==4 and (local_index==4 or local_index==6) then
+                flap=.24*math.sin(t*1.8)*(if local_index==4 then 1 else -1)
+            end
+            if self.state.dead then flap=0 end
+            local half=flap/2
+            local q={x=yaw.w*math.sin(half),y=yaw.z*math.sin(half),z=yaw.z*math.cos(half),w=yaw.w*math.cos(half)}
+            if local_index==actor.last-actor.first+1 then
+                local tail=if self.state.dead then 0 else .12*math.sin(t*2.3+actor.phase)
+                q={x=0,y=0,z=math.sin((heading+tail)/2),w=math.cos((heading+tail)/2)}
+            end
+            local offset=vector.create(self.state[index*3],self.state[index*3+1],self.state[index*3+2])
+            rows[#rows+1]={object=parts[index],position=origin+center+rotate(offset,vector.create(0,0,yaw.z),yaw.w),rotation=q}
+        end
     end
     self:move_part(rows)
 end

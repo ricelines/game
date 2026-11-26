@@ -239,11 +239,18 @@ struct ScriptHolder {
   bool operator==(const ScriptHolder &) const = default;
 };
 using Caller = std::variant<PlayerId, ScriptHolder>;
+// A conserved amount the caller agrees to receive from the action's handlers (S4.5).
+struct Acceptance {
+  TermId term = 0;
+  double amount = 0;
+  bool operator==(const Acceptance &) const = default;
+};
 struct ActionRequest {
   Caller caller = PlayerId{0};
   TermId action = 0;
   Handle target;
   EventPayload args;
+  std::vector<Acceptance> accept{};
 };
 
 struct Relation {

@@ -8,6 +8,33 @@ namespace bi = amber::step;
 namespace re = amber::react;
 namespace pe = amber::perm;
 namespace {
+// Physics publishes only to objects a script handles it on: here, a script on
+// models 1 and 2 (boxes and characters) that handles contacts and watches
+// every physical relation.
+struct Listening {
+  amber::catalog::State catalog;
+  re::State react{{4096, 50, 5, 64}};
+  amber::ObjectState loose;
+  Listening() {
+    catalog.scripts.rows.emplace_back();
+    auto &declaration = catalog.scripts.rows[1].declaration;
+    declaration.id = 1;
+    for (TermId term : {10, 11, 12, 13})
+      declaration.watches.push_back({term, {}});
+    for (TermId term : {10, 11, 12, 13, 14})
+      for (ModelId model : {1, 2})
+        react.triggers[term].by_model[model] = {1, "on", 1, 1, true};
+  }
+  Handle make() {
+    ObjectInit init;
+    init.model = 1;
+    init.material = 1;
+    return create(loose.objects, init);
+  }
+  re::ValueRead values(const amber::ObjectState &objects) {
+    return re::value_read(objects, catalog, react);
+  }
+};
 struct Fixture : test_physical::Fixture {
   Handle body = f.a, object = f.b, wall;
   sp::StepResult last;
@@ -20,6 +47,8 @@ struct Fixture : test_physical::Fixture {
       parts.out.set(body.slot(), std::vector<Handle>{object});
       parts.in.set(object.slot(), std::vector<Handle>{body});
     }
+    // The wall is model 1 and handles the contacts these tests watch for.
+    f.triggers[14].by_model[1] = {1, "on", 1, 1, true};
     load(R"(return {kind='model',actions={['novel.touch']={right='use'}},on={
       ['novel.touch']=function(self,object,a)
         if a.mode=='route' then self:navigate(vector.create(2,0,0))
@@ -48,7 +77,8 @@ struct Fixture : test_physical::Fixture {
         sp::plan_move(space_state, identity(f.objects), request,
                       sp::routes(space_state, identity(f.objects), request.body, request.goal), {});
     sp::step(space, f.objects_state, physical, ++clock.step, .05f, requests, last);
-    bi::publish_physical(step_state, journal, {14, {20, 21, 22, 23}}, 10000, last,
+    bi::publish_physical(step_state, journal, f.react_state, f.values(), f.scripts,
+                         {14, {20, 21, 22, 23}}, 10000, last,
                          amber::step::Clock{.step = clock.step, .hz = 20});
     bi::finish_motion(step_state, last.intents);
   }
@@ -191,10 +221,12 @@ void character_contacts_and_fact_reduction() {
   const auto started = bi::start_move(state.intents, body, goal, origin);
   sp::MoveRequest move{body, started.id, sp::PointGoal{goal, .1f}, {}};
   record::Journal journal(3, {});
+  Listening listening;
   bool contact = false;
   for (int i = 0; i < 80 && !contact; ++i) {
     scene.tick({&move, 1});
-    bi::publish_physical(state, journal, {14, {10, 11, 12, 13}}, 100, scene.result,
+    bi::publish_physical(state, journal, listening.react, listening.values(scene.objects_state),
+                         listening.catalog.scripts, {14, {10, 11, 12, 13}}, 100, scene.result,
                          {.step = scene.clock, .hz = 20});
     while (auto item = step::pop_foreground(state.queues))
       if (auto *event = std::get_if<react::EventWork>(&item->work);
@@ -209,7 +241,8 @@ void character_contacts_and_fact_reduction() {
   sp::StepResult physical;
   physical.relations = {{sp::RelationKind::Contains, body, {999}, true},
                         {sp::RelationKind::Contains, body, {998}, false}};
-  bi::publish_physical(state, journal, {14, {10, 11, 12, 13}}, 100, physical,
+  bi::publish_physical(state, journal, listening.react, listening.values(scene.objects_state),
+                       listening.catalog.scripts, {14, {10, 11, 12, 13}}, 100, physical,
                        {.step = scene.clock, .hz = 20});
   int watches = 0;
   while (auto item = step::pop_foreground(state.queues))
@@ -220,7 +253,8 @@ void character_contacts_and_fact_reduction() {
     }
   require(watches == 1, "multiple relation changes coalesce into one fact notification");
   bi::finish_move(state.intents, body, bi::IntentEnd::Cancelled);
-  bi::publish_physical(state, journal, {14, {10, 11, 12, 13}}, 100, physical,
+  bi::publish_physical(state, journal, listening.react, listening.values(scene.objects_state),
+                       listening.catalog.scripts, {14, {10, 11, 12, 13}}, 100, physical,
                        {.step = scene.clock, .hz = 20});
   while (auto item = step::pop_foreground(state.queues))
     require(std::get<react::WatchWork>(item->work).origin == amber::Origin{},
@@ -229,13 +263,15 @@ void character_contacts_and_fact_reduction() {
 void arrival_keeps_origin_until_publication() {
   amber::step::State state;
   record::Journal journal(8, {});
-  const auto body = Handle::make(1, 1), zone = Handle::make(2, 1);
+  Listening listening;
+  const auto body = listening.make(), zone = listening.make();
   const amber::Origin origin{7, 6, {2}, 1., false};
   bi::start_move(state.intents, body, Vec3{1, 0, 0}, origin);
   sp::StepResult physical;
   physical.relations = {{sp::RelationKind::InZone, body, zone, true}};
   physical.intents = {{body, 1, sp::IntentState::Arrived, sp::PathStatus::Ready}};
-  bi::publish_physical(state, journal, {14, {10, 11, 12, 13}}, 100, physical,
+  bi::publish_physical(state, journal, listening.react, listening.values(listening.loose),
+                       listening.catalog.scripts, {14, {10, 11, 12, 13}}, 100, physical,
                        {.step = 7, .hz = 20});
   bi::finish_motion(state, physical.intents);
   require(state.intents.moving.empty() && state.intent_endings.size() == 1,
@@ -255,10 +291,12 @@ void contact_overflow_is_recorded() {
   journal.take();
 
   sp::StepResult physical;
-  const auto first = Handle::make(1, 1), second = Handle::make(2, 1);
+  Listening listening;
+  const auto first = listening.make(), second = listening.make();
   bi::start_move(step_state.intents, first, Vec3{1, 0, 0}, origin);
   physical.contacts.push_back({first, second, {}, {1, 0, 0}, true});
-  bi::publish_physical(step_state, journal, {14, {10, 11, 12, 13}}, 1, physical,
+  bi::publish_physical(step_state, journal, listening.react, listening.values(listening.loose),
+                       listening.catalog.scripts, {14, {10, 11, 12, 13}}, 1, physical,
                        amber::step::Clock{.step = 7, .hz = 20});
   const auto records = journal.take();
   require(queues.emitted_events == 1 && records.size() == 1 && records[0]["kind"] == "system" &&
@@ -266,6 +304,21 @@ void contact_overflow_is_recorded() {
               records[0]["limit"] == 1 && records[0]["dropped_term"] == 14 &&
               records[0]["root"] == origin.root && records[0]["cause"] == origin.cause,
           "a dropped physical contact must retain its protective limit and causal record");
+}
+void unhandled_physics_queues_nothing() {
+  amber::step::State state;
+  record::Journal journal(8, {});
+  Listening listening;
+  const auto first = listening.make(), second = listening.make();
+  listening.react.triggers.clear();
+  sp::StepResult physical;
+  physical.contacts.push_back({first, second, {}, {1, 0, 0}, true});
+  physical.relations = {{sp::RelationKind::Supports, first, second, true}};
+  bi::publish_physical(state, journal, listening.react, listening.values(listening.loose),
+                       listening.catalog.scripts, {14, {10, 11, 12, 13}}, 100, physical,
+                       {.step = 7, .hz = 20});
+  require(state.queues.causal.empty() && state.queues.turns.empty(),
+          "contacts and relation changes nobody handles queue no work ahead of timers");
 }
 } // namespace
 int main() {
@@ -277,6 +330,7 @@ int main() {
     character_contacts_and_fact_reduction();
     arrival_keeps_origin_until_publication();
     contact_overflow_is_recorded();
+    unhandled_physics_queues_nothing();
     std::cout << "physical causality tests passed\n";
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

@@ -11,6 +11,8 @@ namespace amber {
 // Launch configuration only. This value owns no live simulation state.
 struct Settings {
   step::Settings clock;
+  double solar_day_seconds, solar_latitude_deg;
+  Step solar_update_steps;
   perm::LandSettings land;
   react::VmSettings scripts;
   space::Settings space;
@@ -26,7 +28,7 @@ struct Settings {
   std::int64_t architect_allowance;
   double architect_period_seconds, architect_expiry_seconds;
   std::size_t deadlines_per_step;
-  float light_cell_m, light_source_radius_m;
+  float light_cell_m, light_source_radius_m, light_site_margin_m;
   std::uint32_t gap_captures;
   float capture_m;
   elaborate::FixtureLimits fixture_limits;

@@ -53,23 +53,33 @@ void install_land(const Json &plan, perm::State &perm, space::State &space,
     throw std::invalid_argument("unknown way group");
   if (groups.rows[settings.way_group].controller)
     throw std::invalid_argument("the way group must be controlled by root");
-  for (const auto &row : plan.at("land").value("lots", Json::array())) {
+  const auto &layout = plan.at("land");
+  if (layout.contains("survey") && !layout.at("survey").empty())
+    survey_layout(perm, space, settings, layout.at("survey"));
+  for (const auto &row : layout.value("lots", Json::array())) {
     const auto at = row.at("at").get<std::array<float, 2>>();
-    const auto depth =
-        int(std::floor((std::abs(at[1]) - settings.street_width_m / 2) / settings.block_m)) + 1;
-    if (depth < 1)
-      throw std::invalid_argument("initial lot is on the Street");
-    survey_block(perm, space, settings,
-                 {int(std::floor(at[0] / settings.block_m)), at[1] >= 0 ? depth : -depth});
-    const auto found = std::ranges::find_if(perm.plots.rows, [&](const auto &plot) {
-      return plot.id && plot.kind == perm::PlotKind::Lot && plot.bounds[0] == at[0] &&
-             plot.bounds[1] == at[1];
-    });
+    const auto find_plot = [&] {
+      return std::ranges::find_if(perm.plots.rows, [&](const auto &plot) {
+        return plot.id && plot.kind == perm::PlotKind::Lot && plot.bounds[0] == at[0] &&
+               plot.bounds[1] == at[1];
+      });
+    };
+    auto found = find_plot();
+    if (found == perm.plots.rows.end()) {
+      const auto depth =
+          int(std::floor((std::abs(at[1]) - settings.street_width_m / 2) / settings.block_m)) + 1;
+      if (depth < 1)
+        throw std::invalid_argument("initial lot is on the Street");
+      survey_block(perm, space, settings,
+                   {int(std::floor(at[0] / settings.block_m)), at[1] >= 0 ? depth : -depth});
+      found = find_plot();
+    }
     if (found == perm.plots.rows.end())
       throw std::invalid_argument("initial lot must name a lot's minimum corner");
     perm::set_plot_owner(perm.plots, found->id, row.at("owner").get<PlayerId>());
     if (row.contains("preset"))
       found->preset = step::rights(row.at("preset"), perm::ScopeKind::Plot);
+    found->auction_pool = !found->owner && !(found->preset & 1);
   }
   fill_pool(perm, space, settings);
 }
@@ -159,8 +169,7 @@ void install_grants(const Json &plan, const Symbols &symbols,
         scope["account"] = to_string(found->second);
     const auto control =
         issuer == 0 && scope.size() == 1 && scope.value("all_land", false)
-            ? perm::ScopeControl{perm::Scope::all_land(), 0,
-                                 perm::all_rights | (perm::Rights{31} << 8)}
+            ? perm::ScopeControl{perm::Scope::all_land(), 0, perm::all_land_rights}
             : step::scope(scope, values.identity, authority, limits, players, plots, groups);
     const auto duration = detail::steps(row.value("expires_s", 0.), hz);
     const perm::GrantRequest request{issuer,

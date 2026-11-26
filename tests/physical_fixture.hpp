@@ -148,11 +148,15 @@ struct Fixture {
                           journal, 10000);
     return outcome;
   }
-  step::ActionOutcome transfer(Handle target, nlohmann::json args) {
+  step::ActionOutcome transfer(Handle target, nlohmann::json args, Handle consenting = {},
+                               std::vector<Acceptance> consent = {}) {
     auto run = begin("engine.transfer", target, std::move(args));
     if (run.outcome)
       return *run.outcome;
-    return finish(run, step::transfer_action(f.react_state, f.objects_state, perm_state, run.call));
+    run.call.consenting = consenting;
+    run.call.consent = std::move(consent);
+    return finish(run, step::transfer_action(f.catalog_state, f.react_state, f.objects_state,
+                                             perm_state, run.call));
   }
   step::ActionOutcome grasp(Handle target, nlohmann::json args = nlohmann::json::object(),
                             amber::Origin parent = {}) {

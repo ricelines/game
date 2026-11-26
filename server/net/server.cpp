@@ -67,6 +67,25 @@ void file_response(uWS::HttpResponse<false> *response, uWS::HttpRequest *request
       compressed = true;
     }
   }
+  // The entry page and unversioned files revalidate across builds.
+  // The tag is weak because Cloudflare weakens strong tags when it recompresses.
+  std::string tag;
+  if (!immutable) {
+    const auto bytes = std::filesystem::file_size(source, error);
+    const auto stamp = std::filesystem::last_write_time(source, error);
+    tag = "W/\"" + std::to_string(bytes) + "-" + std::to_string(stamp.time_since_epoch().count()) +
+          (compressed ? "-gz" : "") + "\"";
+    if (!error && request->getHeader("if-none-match") == tag) {
+      response->writeStatus("304 Not Modified")
+          ->writeHeader("Cross-Origin-Opener-Policy", "same-origin")
+          ->writeHeader("Cross-Origin-Embedder-Policy", "require-corp")
+          ->writeHeader("ETag", tag)
+          ->writeHeader("Cache-Control", "no-cache")
+          ->writeHeader("Vary", "Accept-Encoding")
+          ->end();
+      return;
+    }
+  }
   std::ifstream file(source, std::ios::binary | std::ios::ate);
   if (!file) {
     response->writeStatus("404 Not Found")->end();
@@ -80,9 +99,14 @@ void file_response(uWS::HttpResponse<false> *response, uWS::HttpRequest *request
     response->writeStatus("500 Internal Server Error")->end();
     return;
   }
+  // Cross-origin isolation lets the threaded web client share memory with its workers.
   response->writeHeader("Content-Type", mime(path))
+      ->writeHeader("Cross-Origin-Opener-Policy", "same-origin")
+      ->writeHeader("Cross-Origin-Embedder-Policy", "require-corp")
       ->writeHeader("Cache-Control", immutable ? "public,max-age=31536000,immutable" : "no-cache")
       ->writeHeader("Vary", "Accept-Encoding");
+  if (!tag.empty())
+    response->writeHeader("ETag", tag);
   if (compressed)
     response->writeHeader("Content-Encoding", "gzip");
   auto [accepted, done] = response->tryEnd(*bytes, bytes->size());
@@ -225,6 +249,8 @@ std::string Server::start() {
       auto url = request->getUrl();
       if (url.starts_with("/assets/"))
         file_response(response, request, n.options.assets_root, url.substr(8), true);
+      else if (url.starts_with("/build/"))
+        file_response(response, request, n.options.client_root / "build", url.substr(7), true);
       else
         file_response(response, request, n.options.client_root,
                       url == "/" ? "index.html" : url.substr(1), false);

@@ -30,6 +30,31 @@ bool architect_allowance(perm::State &permissions, PlayerId player, bool on,
   return true;
 }
 } // namespace
+bool set_role(net::Profile &profile, perm::State &permissions, std::string_view role, bool on,
+              const amber::Settings &settings, const Clock &clock) {
+  bool changed = false;
+  if (role == "architect")
+    changed = architect_allowance(permissions, profile.id, on, settings, clock);
+  auto &roles = profile.roles;
+  const auto found = std::ranges::find(roles, role);
+  changed |= (found != roles.end()) != on;
+  if (on && found == roles.end())
+    roles.emplace_back(role);
+  else if (!on && found != roles.end())
+    roles.erase(found);
+  if (role == "architect") {
+    const auto architects = settings.land.way_group;
+    auto &groups = permissions.players.rows[profile.id].groups;
+    const auto membership = std::lower_bound(groups.begin(), groups.end(), architects);
+    const auto present = membership != groups.end() && *membership == architects;
+    changed |= present != on;
+    if (on && !present)
+      groups.insert(membership, architects);
+    else if (!on && present)
+      groups.erase(membership);
+  }
+  return changed;
+}
 void admit_operator(const net::Admission &admission, net::State &net, perm::State &permissions,
                     const net::KeyHash &operator_key, const amber::Settings &settings,
                     record::Journal &journal, const Clock &clock) {
@@ -59,26 +84,7 @@ void admit_operator(const net::Admission &admission, net::State &net, perm::Stat
                           {"op", request.op},
                           {"player", "p:" + std::to_string(request.player)}};
   if (request.op == "role") {
-    if (request.role == "architect")
-      event.changed = architect_allowance(permissions, request.player, request.on, settings, clock);
-    auto &roles = profile.roles;
-    const auto found = std::ranges::find(roles, request.role);
-    event.changed |= (found != roles.end()) != request.on;
-    if (request.on && found == roles.end())
-      roles.push_back(request.role);
-    else if (!request.on && found != roles.end())
-      roles.erase(found);
-    if (request.role == "architect") {
-      const auto architects = settings.land.way_group;
-      auto &groups = permissions.players.rows[request.player].groups;
-      const auto membership = std::lower_bound(groups.begin(), groups.end(), architects);
-      const auto present = membership != groups.end() && *membership == architects;
-      event.changed |= present != request.on;
-      if (request.on && !present)
-        groups.insert(membership, architects);
-      else if (!request.on && present)
-        groups.erase(membership);
-    }
+    event.changed = set_role(profile, permissions, request.role, request.on, settings, clock);
     reply.update({{"role", request.role}, {"on", request.on}});
   } else {
     auto key = net::generate_key();

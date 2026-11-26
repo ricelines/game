@@ -3,10 +3,21 @@
 import asyncio
 import hashlib
 import json
+import math
+import os
 import re
+import struct
+import subprocess
 import uuid
+from io import BytesIO
+from pathlib import Path
 
+from PIL import Image
+
+from bake.config import ROOT, load_config
 from bake.parameters import canonical_params, resolve
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def model_id(value):
@@ -21,12 +32,118 @@ class RegistrationError(RuntimeError):
         super().__init__(str(reply.get("errors", reply.get("problem", reply.get("error", reply)))))
 
 
+def png_size(image: bytes) -> tuple[int, int]:
+    """The width and height a whole PNG declares, or ValueError for anything else."""
+    if not image.startswith(PNG_SIGNATURE) or image[12:16] != b"IHDR":
+        raise ValueError("image must be a PNG")
+    if not image.endswith(b"IEND\xaeB`\x82"):
+        raise ValueError("PNG is truncated")
+    return struct.unpack(">II", image[16:24])
+
+
+# Viewers fetch an image from small to large: albedo-256.ktx2, albedo-1024.ktx2,
+# then albedo.ktx2 at full size. albedo.png stays the published original.
+TEXTURE_LEVELS = ((256, "albedo-256.ktx2"), (1024, "albedo-1024.ktx2"), (0, "albedo.ktx2"))
+
+
+def _power_of_two(length: int) -> int:
+    return 1 << max(0, round(math.log2(length)))
+
+
+def write_texture_ladder(png: Path, quality: int) -> None:
+    """Write beside a published PNG the GPU-ready copies viewers fetch, each once.
+
+    Each copy is Basis ETC1S with its mipmaps, which a viewer transcodes to a format
+    its GPU samples compressed. Compressed mipmaps need power-of-two sides. The data
+    stays sRGB but is labelled linear: viewers convert sRGB in their shaders, and
+    Godot transcodes only Basis data labelled linear to a compressed format.
+    """
+    directory = png.parent
+    missing = [(side, name) for side, name in TEXTURE_LEVELS if not (directory / name).exists()]
+    if not missing:
+        return
+    with Image.open(BytesIO(png.read_bytes())) as source:
+        source.load()
+        alpha = source.mode in ("RGBA", "LA", "PA") or "transparency" in source.info
+        picture = source.convert("RGBA" if alpha else "RGB")
+    encoder = json.loads((ROOT / ".cache/bake-runtime.json").read_text())["ktx"]
+    for side, name in missing:
+        level = picture.copy()
+        if side and max(level.size) > side:
+            level.thumbnail((side, side), Image.Resampling.LANCZOS)
+        size = tuple(_power_of_two(length) for length in level.size)
+        if size != level.size:
+            level = level.resize(size, Image.Resampling.LANCZOS)
+        token = uuid.uuid4().hex
+        flat = directory / f".{name}.{token}.png"
+        partial = directory / f".{name}.{token}.ktx2"
+        try:
+            level.save(flat, "PNG")
+            subprocess.run(
+                [
+                    encoder,
+                    "create",
+                    "--format",
+                    "R8G8B8A8_UNORM" if alpha else "R8G8B8_UNORM",
+                    "--assign-tf",
+                    "linear",
+                    "--encode",
+                    "basis-lz",
+                    "--qlevel",
+                    str(quality),
+                    "--generate-mipmap",
+                    str(flat),
+                    str(partial),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            os.replace(partial, directory / name)
+        finally:
+            flat.unlink(missing_ok=True)
+            partial.unlink(missing_ok=True)
+
+
 class Authoring:
-    def __init__(self, pool=None, unavailable="Bake service not configured"):
+    def __init__(self, pool=None, unavailable="Bake service not configured", assets=None):
         self.pool = pool
         self.unavailable = unavailable
+        self.assets = Path(assets) if assets else None
+        self.limits = load_config()
         self.jobs = {}
         self.tasks = set()
+
+    @property
+    def image_max_bytes(self) -> int:
+        return self.limits["IMAGE_MAX_BYTES"]
+
+    async def publish_image(self, image: bytes) -> dict:
+        """Publish an image beside geometry under its own content hash."""
+        if self.assets is None:
+            raise ValueError("Image publishing is not configured")
+        if len(image) > self.image_max_bytes:
+            raise ValueError(f"image exceeds {self.image_max_bytes} bytes")
+        width, height = png_size(image)
+        limit = self.limits["IMAGE_MAX_PX"]
+        if not (0 < width <= limit and 0 < height <= limit):
+            raise ValueError(f"image sides must be 1 to {limit} pixels")
+        identity = hashlib.sha256(image).hexdigest()
+
+        def write():
+            target = self.assets / identity / "albedo.png"
+            if target.exists():
+                return
+            target.parent.mkdir(parents=True, exist_ok=True)
+            partial = target.with_name(f".albedo.{uuid.uuid4().hex}.png")
+            partial.write_bytes(image)
+            # The viewers' copies land first, so a published image always has them.
+            source = target.with_name("source.png")
+            os.replace(partial, source)
+            write_texture_ladder(source, self.limits["IMAGE_BASIS_QUALITY"])
+            os.replace(source, target)
+
+        await asyncio.to_thread(write)
+        return {"ok": True, "image": identity, "width": width, "height": height}
 
     def _start(self, session, operation, source, work):
         identity = uuid.uuid4().hex

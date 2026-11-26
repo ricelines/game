@@ -46,6 +46,9 @@ std::string check(const Json &schema, const Json &value, const std::string &path
       return path + " must be finite";
     if (const auto bound = schema.find("minimum"); bound != schema.end() && less(value, *bound))
       return path + " must be >= " + bound->dump();
+    if (const auto bound = schema.find("exclusiveMaximum");
+        bound != schema.end() && !less(value, *bound))
+      return path + " must be < " + bound->dump();
     if (const auto bound = schema.find("maximum"); bound != schema.end() && less(*bound, value))
       return path + " must be <= " + bound->dump();
   }

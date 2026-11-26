@@ -20,6 +20,19 @@ from bake.pool import BakePool
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def publish_textures(directory: Path, assets: Path) -> dict[str, str]:
+    """Publish reusable images beside geometry, addressed by their own content hash."""
+    published = {}
+    for path in sorted(directory.glob("*.png")):
+        image = path.read_bytes()
+        identity = hashlib.sha256(image).hexdigest()
+        target = assets / identity
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "albedo.png").write_bytes(image)
+        published[path.stem] = identity
+    return published
+
+
 def registry(directory: Path) -> dict:
     """Compile ordered authored names to the catalog's native registry DTO."""
     terms = json.loads((directory / "terms.json").read_text())
@@ -89,12 +102,13 @@ def select(document: dict, mode: str) -> dict:
             result[name].append(
                 {key: deepcopy(item) for key, item in record.items() if key != "starts"}
             )
-    result["land"]["lots"] = select_lots = []
-    for lot in document["land"].get("lots", []):
-        if mode in lot.get("starts", ["seeded", "forage"]):
-            select_lots.append(
-                {key: deepcopy(value) for key, value in lot.items() if key != "starts"}
-            )
+    for field in ("lots", "survey"):
+        if field in document["land"]:
+            result["land"][field] = [
+                {key: deepcopy(value) for key, value in row.items() if key != "starts"}
+                for row in document["land"][field]
+                if mode in row.get("starts", ["seeded", "forage"])
+            ]
     return result
 
 
@@ -148,6 +162,9 @@ def validate_symbols(plan: dict) -> None:
             raise ValueError(f"Missing script {row['script']}")
     if plan["newcomer"]["body_model"] not in models:
         raise ValueError("Missing newcomer body model")
+    for term, value in plan["world_settings"].items():
+        if isinstance(value, dict) and "model" in value and value["model"] not in models:
+            raise ValueError(f"Setting {term} names missing model {value['model']}")
     for profile in plan["profiles"]:
         if "body" not in profile:
             continue
@@ -217,6 +234,7 @@ def prepare(
     original = source.read_bytes()
     plan = select(json.loads(original), mode)
     validate_symbols(plan)
+    publish_textures(source.parent / "textures", assets)
     settings = tomllib.loads(config.read_text())
     for term, value in plan["world_settings"].items():
         if isinstance(value, dict) and "config" in value:

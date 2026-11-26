@@ -48,7 +48,7 @@ void sample_motion(std::vector<observe::MotionSample> &motion,
 nlohmann::json state_report(const ObjectState &, const catalog::State &, const react::State &,
                             const amber::step::Clock &clock, std::size_t script_errors,
                             const TimerWheel &pending_timers);
-void publish_value_changes(net::ReplicationIndex &, const react::Processes &,
+void publish_value_changes(net::ReplicationIndex &,
                            std::span<const FactKey>);
 void record_frame(record::Journal &journal, record::Writer &writer, net::RecordFeed &feed,
                   IdentityRead ids, TransformRead poses, std::size_t &script_errors);
@@ -95,6 +95,10 @@ void install_object_physics(State &, const catalog::State &, const react::State 
                             space::State &, std::span<const Handle>, PhysicsDefaults);
 void admit_operator(const net::Admission &, net::State &, perm::State &, const net::KeyHash &,
                     const amber::Settings &, record::Journal &, const Clock &);
+bool set_role(net::Profile &, perm::State &, std::string_view role, bool on,
+              const amber::Settings &, const Clock &);
+JoinWelcome welcome_join(net::Profile &, perm::State &, const react::State &,
+                         const amber::Settings &, const Clock &);
 JoinResult create_join(const net::JoinRequest &, net::Profiles &, perm::State &, ObjectState &,
                        catalog::State &, const nlohmann::json &newcomer, ModelId, const Clock &);
 react::DeferredEffects activate_join(const catalog::State &, react::State &, ObjectState &,

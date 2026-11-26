@@ -63,7 +63,8 @@ inline Json description(const ObjectDescription &d) {
   return {{"h", to_string(d.object)}, {"model", d.model},           {"measured", d.measured},
           {"says", text(d.says)},     {"elaborated", d.elaborated}, {"actions", d.actions}};
 }
-ObjectDescription describe(const catalog::State &, const react::ValueRead &, Handle, Step,
-                           double hz, std::span<const TermId> inspected);
+ObjectDescription describe(const catalog::State &, const react::ValueRead &,
+                           const Relation &declared_parts, Handle, Step, double hz,
+                           std::span<const TermId> inspected);
 
 } // namespace amber::net::view_detail

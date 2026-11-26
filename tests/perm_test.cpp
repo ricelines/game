@@ -277,6 +277,47 @@ void returns_respect_build_grants_and_ignore_mailbox_limits() {
   require(bool(return_goods(state, stranger, 2)), "forced abandonment did not return goods");
 }
 
+void automatic_returns_leave_public_fixtures_in_place() {
+  Fixture f;
+  auto &state = f.perm_state;
+  const GroupId architects = 4;
+  const Holder sweeper = Holder::script(3, {});
+  state.plots.rows.push_back({1, 1, 0, 2, {0, 0, 16, 32}, {}});
+  state.players.rows[2].groups.push_back(architects);
+  f.grant(1, sweeper, Scope::plot(1), 1, 1u << static_cast<unsigned>(LandVerb::Return));
+  Target item{Handle::make(7, 1), 2, architects, 0, 1, Escrow};
+  Target part{Handle::make(8, 1), 2, 0, 0, 1};
+  Offer offered;
+  offered.goods = item.object;
+  const auto offer = open_offer(state.offers, offered);
+  ReturnRequest request{sweeper, item, std::span(&part, 1), 1, {}, false, false, architects};
+  const auto protected_return = [&] {
+    const auto result = return_goods(state, request, 2);
+    require(result.reason == Reason::ProtectedGoods && result.custody.empty() &&
+                state.offers.rows[offer].live && state.players.rows[2].mailbox.empty() &&
+                state.players.rows[0].mailbox.empty(),
+            "automatic return disturbed protected goods");
+  };
+  protected_return();
+  request.goods.owner = 0;
+  request.goods.group = 0;
+  protected_return();
+  request.goods.owner = 2;
+  part.group = architects;
+  protected_return();
+  request.actor = Holder::player(1);
+  request.forced = true;
+  protected_return();
+  part.group = 0;
+  request.forced = false;
+  request.actor = sweeper;
+  require(bool(return_goods(state, request, 2)), "personal architect goods escaped cleanup");
+  request.goods.group = architects;
+  request.actor = Holder::player(1);
+  request.goods.object = Handle::make(9, 1);
+  require(bool(return_goods(state, request, 2)), "direct landowner return was blocked");
+}
+
 void plot_offer_snapshots_keep_remote_maker_and_its_authority() {
   Fixture f;
   auto &state = f.perm_state;
@@ -1449,6 +1490,7 @@ int main() {
     plot_sales_recheck_price_authority_and_burn_pool_payments();
     plot_offer_snapshots_keep_remote_maker_and_its_authority();
     returns_respect_build_grants_and_ignore_mailbox_limits();
+    automatic_returns_leave_public_fixtures_in_place();
     moved_goods_leave_plot_scoped_authority();
     plot_records_show_live_land_control();
     object_checks_do_not_inherit_owner_or_groups_for_scripts();

@@ -22,6 +22,7 @@ struct StateBinding {
   IdentityRead identity;
   react::State &react_state;
   const Terms &terms;
+  ValueRead values;
 };
 struct RelationBinding {
   const RelationsRead &relations;
@@ -511,10 +512,28 @@ int act_method(lua_State *L) {
     arguments = nlohmann::json::object();
   if (!arguments.is_object())
     luaL_error(L, "action args must be an input record");
+  std::vector<Acceptance> accept;
+  if (!lua_isnoneornil(L, 5)) {
+    luaL_checktype(L, 5, LUA_TTABLE);
+    lua_getfield(L, 5, "accept");
+    if (!lua_isnil(L, -1)) {
+      luaL_checktype(L, -1, LUA_TTABLE);
+      for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) {
+        const auto term = term_arg(L, -2, *terms);
+        const auto &row = terms->rows[term];
+        const double amount = luaL_checknumber(L, -1);
+        if (!row.conserved || row.kind != Kind::Quantity || !std::isfinite(amount) || amount < 0)
+          luaL_error(L, "accept names conserved quantities and nonnegative amounts");
+        accept.push_back({term, amount});
+      }
+    }
+    lua_pop(L, 1);
+  }
   context(L).action = RunOutcome::Action{{ScriptHolder{inv.self.script, inv.self.object},
                                           action,
                                           lua_isnoneornil(L, 3) ? Handle{} : check_handle(L, 3),
-                                          {}},
+                                          {},
+                                          std::move(accept)},
                                          std::move(arguments)};
   return lua_yield(L, 0);
 }
@@ -661,7 +680,7 @@ int self_metatable(lua_State *L, const std::map<std::string, Binding> &bindings)
   lua_createtable(L, 0, 2);
   lua_createtable(L, 0, static_cast<int>(bindings.size()));
   for (const auto &[name, binding] : bindings) {
-    if (name == "world.near" || name == "world.raycast")
+    if (name.starts_with("world."))
       continue;
     lua_pushlightuserdata(L, binding.data);
     lua_pushcclosurek(L, binding.function, name.c_str(), 1,
@@ -747,8 +766,8 @@ void bind_values(Vm &vm, const ValueRead &values, State &react_state) {
   auto &shared = react_state.shared;
   auto &gives_to = react_state.gives_to;
   const auto read = std::make_shared<ValueRead>(values);
-  const auto state =
-      std::make_shared<StateBinding>(StateBinding{values.identity, react_state, values.terms});
+  const auto state = std::make_shared<StateBinding>(
+      StateBinding{values.identity, react_state, values.terms, values});
   const auto relations =
       std::make_shared<RelationBinding>(RelationBinding{values.relations, values.terms});
   const auto contribution = std::make_shared<ContributionBinding>(
@@ -843,8 +862,12 @@ ScriptValidation validate_script(std::string_view source, const Terms &terms,
     if (declaration.kind == ScriptDeclaration::Kind::World) {
       if (!action.right.empty() || action.reach)
         result.errors.push_back("world actions cannot require an object right or reach");
-    } else if (std::find(rights.names.begin(), rights.names.end(), action.right) ==
-               rights.names.end())
+    } else if (declaration.kind == ScriptDeclaration::Kind::Rule &&
+               (action.right != "use" || !action.reach))
+      // A rule answers the fallback route: the target's use right, within reach (S4.5).
+      result.errors.push_back("rule actions need right use and reach");
+    else if (std::find(rights.names.begin(), rights.names.end(), action.right) ==
+             rights.names.end())
       result.errors.push_back("unknown action right");
   }
   if (declaration.kind == ScriptDeclaration::Kind::Rule &&
@@ -870,7 +893,7 @@ RunOutcome load_script(Vm &vm, const CompiledScript &compiled,
   lua_pop(impl.main, 1);
   luaL_sandboxthread(L);
   lua_newtable(L);
-  for (const auto name : {"near", "raycast"}) {
+  for (const auto name : {"near", "raycast", "lux"}) {
     const auto found = impl.bindings.find(std::string("world.") + name);
     if (found != impl.bindings.end()) {
       lua_pushlightuserdata(L, found->second.data);
@@ -919,6 +942,12 @@ RunOutcome Vm::Impl::advance(Invocation &inv) {
   assert(run.invocation == &inv);
   auto *L = run.thread;
   const auto script = inv.self.script;
+  // Luau paces collection against the whole VM. A busy model can reach its
+  // own cap on garbage from earlier calls long before the VM needs a cycle.
+  // Advance that cycle between calls, while the suspended thread is rooted.
+  const auto heap = allocator.used[script];
+  if (heap >= allocator.limit / 2)
+    lua_gc(main, LUA_GCSTEP, lua_gc(main, LUA_GCCOUNT, 0) / 4);
   allocator.current = script;
   allocator.state_bytes = inv.state ? &inv.state->bytes : nullptr;
   int status = LUA_ERRRUN;
@@ -1332,11 +1361,12 @@ int get_binding(lua_State *L) {
   const auto id = term_arg(L, 2, values.terms);
   if (values.terms.rows[id].kind != Kind::Quantity && values.terms.rows[id].kind != Kind::Flag)
     luaL_error(L, "get needs a quantity or flag");
-  if (!lua_isnoneornil(L, 3))
-    luaL_error(L, "get reads this object only");
-  const auto target = inv.self.object;
+  // Any object's values read as inspect shows them (S4.2).
+  const auto target = lua_isnoneornil(L, 3) ? inv.self.object : check_handle(L, 3);
   if (!target)
     luaL_error(L, "get needs an object");
+  if (!values.identity.valid(target))
+    luaL_error(L, "stale get target");
   consult_object(inv, target);
   auto value = read(values, target, id, inv.step, inv.hz);
   if (value.present)
@@ -1357,10 +1387,17 @@ int setting_binding(lua_State *L) {
     if (found == values.world_settings.values.end())
       lua_pushnil(L);
     else
-      push_value(L, found->second);
+      push_value(L, values.world_settings.effective(id, found->second));
     return 1;
   }
   return get_binding(L);
+}
+// Measured matter is the world's trusted measurement; an object's own scripts only move it.
+void environment_exchange(lua_State *L, const Invocation &inv, const Term &term) {
+  if (measured_default(term) && inv.declaration->kind != ScriptDeclaration::Kind::Rule &&
+      inv.declaration->kind != ScriptDeclaration::Kind::World)
+    luaL_error(L, "only rule and world scripts set or rate %s; transfer it instead",
+               term.name.c_str());
 }
 int set_binding(lua_State *L) {
   auto &binding = *static_cast<StateBinding *>(binding_data(L));
@@ -1378,6 +1415,7 @@ int set_binding(lua_State *L) {
   }
   if (!binding.identity.valid(target))
     luaL_error(L, "stale state target");
+  environment_exchange(L, inv, binding.terms.rows[id]);
   try {
     set_state(binding.react_state.properties, binding.react_state.processes, binding.terms.rows[id],
               target, check_value(L, 3), inv.step, inv.hz, *inv.effects);
@@ -1402,7 +1440,9 @@ int rate_binding(lua_State *L) {
   }
   if (!binding.identity.valid(target))
     luaL_error(L, "stale process target");
+  environment_exchange(L, inv, binding.terms.rows[id]);
   try {
+    hold_measured(binding.react_state, binding.values, binding.terms.rows[id], target);
     set_rate(binding.react_state, binding.terms.rows[id], target, luaL_checknumber(L, 3),
              luaL_checknumber(L, 4), luaL_checknumber(L, 5), inv.step, inv.hz, *inv.effects);
   } catch (const std::exception &e) {

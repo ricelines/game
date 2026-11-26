@@ -154,9 +154,10 @@ Json object_record(const amber::catalog::State &catalog_state,
   auto &triggers = react_state.triggers;
 
   auto description =
-      view_detail::describe(catalog_state, values, object, now, hz, inspection_terms);
+      view_detail::describe(catalog_state, values, objects_state.declared_parts, object, now, hz,
+                            inspection_terms);
   description.actions =
-      object_actions(models, scripts, instances, react_state.native_declarations, values, object);
+      object_actions(catalog_state, react_state, values, object, now, hz);
   auto result = view_detail::description(description);
   const auto identity = values.identity;
   result["owner"] = "p:" + std::to_string(authority.owner[object.slot()]);
@@ -304,7 +305,7 @@ net::Reply read_inspect(const amber::catalog::State &catalog_state,
       for (const auto id : player.grants_given)
         if (grants.rows.at(id).live)
           result["given"].push_back(grant_record(grants, grants.rows[id], now, hz));
-    } else if (name == "land" || name == "plot" || name.starts_with("plot:")) {
+    } else if (name == "land" || name == "survey" || name == "plot" || name.starts_with("plot:")) {
       result = view_detail::inspect_land(catalog_state, react_state, objects_state, perm_state,
                                          clock, settings, call);
     } else {

@@ -1,9 +1,9 @@
 extends Control
 
 const Stream = preload("res://protocol.gd")
-const RecordFeed = preload("res://record_feed.gd")
 const UIProbe = preload("res://ui_probe.gd")
 const UITheme = preload("res://ui_theme.gd")
+const GraphicsPanel = preload("res://graphics_panel.gd")
 const ConnectionEntry = preload("res://connection_entry.gd")
 const InspectionText = preload("res://inspection_text.gd")
 const AssetCache = preload("res://assets.gd")
@@ -12,6 +12,8 @@ const INK = Color(0.035, 0.065, 0.08, 0.94)
 const PAPER = Color(0.93, 0.91, 0.85)
 const MUTED = Color(0.55, 0.65, 0.66)
 const AMBER = Color(0.95, 0.69, 0.35)
+const OVERVIEW_PITCH = 0.27
+const HIGH_SHADOW_ATLAS_SIZE = 8192
 var protocol = Stream.new()
 var assets
 var world
@@ -30,7 +32,6 @@ var request_id = 0
 var inspect_id = -1
 var inspect_details: Dictionary = {}
 var event_since = 0
-var trace_root = 0
 var trace_thing = ""
 var terms: Dictionary = {}
 var models: Dictionary = {}
@@ -41,12 +42,16 @@ var follow_handle = ""
 var selected = ""
 var target = Vector3.ZERO
 var orbit_yaw = 0.55
-var orbit_pitch = 0.48
+var orbit_pitch = OVERVIEW_PITCH
 var distance = 28.0
-var render_scale = 0.65
+var render_scale = 1.0
+var shadows_enabled = true
+var antialiasing_enabled = true
 var exposure_lux = 8.0
 var network_ms = 0.0
 var network_packets = 0
+var _touch_layout = false
+var _light_textures = false
 var _framed = false
 var _orbit = false
 var _pan = false
@@ -56,27 +61,48 @@ var _last_view = Vector3.INF
 var _clock = 0.0
 var _events_clock = 0.0
 var _debug = false
-var _feed_dirty = false
+var _survey = preload("res://survey_view.gd").new()
+var _survey_button: Button
 var _status: Label
 var _stats: Label
-var _left: PanelContainer
-var _left_content: VBoxContainer
+var _hint: Label
+var _focus_marker = preload("res://focus_marker.gd").new()
 var _inspector: PanelContainer
 var _inspect_title: Label
 var _inspect_body: RichTextLabel
-var _feed: RichTextLabel
-var _tab = "explore"
 var _follow_button: Button
+var _inspect_tools: HBoxContainer
+var _camera_menu: Button
+var _modes: BoxContainer
+var _plots_id = -1
+var _plots_page: Array = []
+var _plots_clock = 0.0
 var _toast: Label
 var _empty: Label
+var _spinner: Control
+var _environment: Environment
+var _supports_high_shadow_detail = false
+var _high_shadow_detail = false
 var _entry
+var _graphics: PopupPanel
 
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# Presses outside the panels reach the camera through _unhandled_input.
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_parse_location()
 	_build_world()
 	_build_ui()
+	var touch = preload("res://touch_camera.gd").new()
+	touch.orbited.connect(_orbit_by)
+	touch.panned.connect(_pan_by)
+	touch.zoomed.connect(_zoom_by)
+	touch.picked.connect(_pick_at)
+	add_child(touch)
+	var page = preload("res://page_visibility.gd").new()
+	page.page_hidden.connect(func(): socket.close(1000, "page_hidden"))
+	add_child(page)
 	if key.is_empty():
 		_entry.open()
 	else:
@@ -85,6 +111,21 @@ func _ready() -> void:
 
 func _parse_location() -> void:
 	if OS.has_feature("web"):
+		_touch_layout = bool(JavaScriptBridge.eval("matchMedia('(pointer: coarse)').matches"))
+		if _touch_layout:
+			var window = get_window()
+			window.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+			window.content_scale_factor = float(
+				JavaScriptBridge.eval("document.getElementById('canvas').width / innerWidth")
+			)
+			render_scale = 0.65
+			shadows_enabled = false
+			antialiasing_enabled = false
+			_light_textures = true
+		var graphics = GraphicsPanel.read_preferences()
+		render_scale = clampf(float(graphics.get("scale", render_scale)), 0.5, 1.0)
+		shadows_enabled = bool(graphics.get("shadows", shadows_enabled))
+		antialiasing_enabled = bool(graphics.get("antialiasing", antialiasing_enabled))
 		var origin = str(JavaScriptBridge.eval("window.location.origin"))
 		ws_url = origin.replace("https://", "wss://").replace("http://", "ws://") + "/ws"
 		var query = str(JavaScriptBridge.eval("window.location.search")).trim_prefix("?")
@@ -102,6 +143,10 @@ func _parse_location() -> void:
 					mode = value
 				"quality":
 					render_scale = 0.5 if value == "low" else (1.0 if value == "high" else 0.65)
+					if value == "low":
+						shadows_enabled = false
+						antialiasing_enabled = false
+						_light_textures = true
 				"exposure_lux":
 					exposure_lux = maxf(0.001, value.to_float())
 		var supplied = JSON.parse_string(
@@ -132,10 +177,12 @@ func _build_world() -> void:
 	image.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(image)
 	assets = AssetCache.new()
+	assets.texture_max_side = 512 if _light_textures else 0
 	add_child(assets)
 	assets.failed.connect(func(_hash, reason): _notify("Asset pending: " + reason))
 	world = WorldView.new()
 	viewport.add_child(world)
+	world.shadows_enabled = shadows_enabled
 	world.setup(protocol, assets)
 	world.models = models
 	world.materials = materials
@@ -144,78 +191,95 @@ func _build_world() -> void:
 	world.exposure_lux = exposure_lux
 	var environment = WorldEnvironment.new()
 	var settings = Environment.new()
-	settings.background_mode = Environment.BG_COLOR
-	settings.background_color = Color(0.025, 0.055, 0.065)
+	_environment = settings
+	settings.background_mode = Environment.BG_SKY
 	settings.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
-	settings.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	var sky = Sky.new()
+	var sky_material = ShaderMaterial.new()
+	sky_material.shader = preload("res://surfaces/sky.gdshader")
+	sky.sky_material = sky_material
+	settings.sky = sky
+	settings.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	settings.tonemap_mode = Environment.TONE_MAPPER_AGX
+	settings.tonemap_exposure = 0.65
+	settings.fog_enabled = true
+	settings.fog_mode = Environment.FOG_MODE_DEPTH
+	settings.fog_depth_begin = 140.0
+	settings.fog_depth_end = WorldView.DRAW_DISTANCE_M * 0.75
+	settings.fog_depth_curve = 1.3
+	settings.fog_density = 1.0
+	settings.fog_sky_affect = 0.0
+	world.sun.update_sky(_environment, world.daylight())
 	environment.environment = settings
 	world.add_child(environment)
 	camera = Camera3D.new()
 	camera.fov = 52
-	camera.near = 0.08
-	camera.far = 1000
+	camera.far = WorldView.DRAW_DISTANCE_M
 	world.add_child(camera)
 	camera.current = true
+	if OS.has_feature("web") and not _touch_layout:
+		var texture_limit = JavaScriptBridge.eval(
+			(
+				"(() => { const gl = document.getElementById('canvas')?.getContext('webgl2');"
+				+ " return gl ? gl.getParameter(gl.MAX_TEXTURE_SIZE) : 0; })()"
+			)
+		)
+		_supports_high_shadow_detail = float(texture_limit) >= HIGH_SHADOW_ATLAS_SIZE
 	resized.connect(_resize_view)
 	_resize_view()
 
 
 func _resize_view() -> void:
 	if viewport:
-		viewport.size = Vector2i(maxf(320, size.x * render_scale), maxf(240, size.y * render_scale))
+		viewport.size = Vector2i(maxf(2, size.x * render_scale), maxf(2, size.y * render_scale))
+		viewport.msaa_3d = Viewport.MSAA_2X if antialiasing_enabled else Viewport.MSAA_DISABLED
+		world.shadows_enabled = shadows_enabled
+		var high_detail = _supports_high_shadow_detail and shadows_enabled and render_scale >= 1.0
+		if high_detail != _high_shadow_detail:
+			_high_shadow_detail = high_detail
+			var standard_size = int(
+				ProjectSettings.get_setting("rendering/lights_and_shadows/directional_shadow/size")
+			)
+			RenderingServer.directional_shadow_atlas_set_size(
+				HIGH_SHADOW_ATLAS_SIZE if high_detail else standard_size, true
+			)
 
 
 func _build_ui() -> void:
+	add_child(_focus_marker)
 	var brand = VBoxContainer.new()
+	brand.visible = not _touch_layout
 	brand.position = Vector2(30, 25)
 	brand.add_theme_constant_override("separation", 3)
 	add_child(brand)
 	brand.add_child(UITheme.label("AMBERGRIS", 29, PAPER))
 	brand.add_child(UITheme.label("A WORLD, STILL BECOMING", 10, AMBER))
 	var status_panel = PanelContainer.new()
-	status_panel.position = Vector2(340, 26)
+	status_panel.position = Vector2(8, 8) if _touch_layout else Vector2(340, 26)
 	status_panel.add_theme_stylebox_override("panel", UITheme.style(INK, 30))
 	add_child(status_panel)
 	_status = UITheme.label("CONNECTING TO THE WORLD", 11, MUTED)
 	status_panel.add_child(_status)
-	var modes = HBoxContainer.new()
-	modes.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	modes.position = Vector2(-390, 26)
-	modes.add_theme_constant_override("separation", 8)
-	add_child(modes)
-	modes.add_child(UITheme.button("Free camera", _free_camera))
-	modes.add_child(UITheme.button("Home", _frame_world))
-	modes.add_child(UITheme.button("Debug", _toggle_debug))
-	modes.add_child(UITheme.button("Quality", _cycle_quality))
-	_left = PanelContainer.new()
-	_left.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	_left.offset_left = 24
-	_left.offset_right = 322
-	_left.offset_top = 116
-	_left.offset_bottom = -82
-	_left.add_theme_stylebox_override("panel", UITheme.style(INK))
-	add_child(_left)
-	var sidebar = VBoxContainer.new()
-	sidebar.add_theme_constant_override("separation", 16)
-	_left.add_child(sidebar)
-	var tabs = HBoxContainer.new()
-	sidebar.add_child(tabs)
-	tabs.add_child(UITheme.button("Record", _show_tab.bind("record")))
-	tabs.add_child(UITheme.button("Explore", _show_tab.bind("explore")))
-	var scroll = ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	sidebar.add_child(scroll)
-	_left_content = VBoxContainer.new()
-	_left_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_left_content.add_theme_constant_override("separation", 14)
-	scroll.add_child(_left_content)
+	_modes = VBoxContainer.new() if _touch_layout else HBoxContainer.new()
+	_modes.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_modes.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_modes.offset_right = -8 if _touch_layout else -24
+	_modes.offset_top = 64 if _touch_layout else 26
+	_modes.add_theme_constant_override("separation", 8)
+	add_child(_modes)
+	_modes.add_child(UITheme.button("Free camera", _free_camera))
+	_modes.add_child(UITheme.button("Home", _frame_world))
+	_survey_button = UITheme.button("Survey", _toggle_survey)
+	_modes.add_child(_survey_button)
+	world.add_child(_survey)
+	_modes.add_child(UITheme.button("Debug", _toggle_debug))
+	_modes.add_child(UITheme.button("Graphics", _open_graphics))
 	_inspector = PanelContainer.new()
 	_inspector.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
-	_inspector.offset_left = -354
-	_inspector.offset_right = -24
-	_inspector.offset_top = 116
-	_inspector.offset_bottom = -82
+	_inspector.offset_left = -310 if _touch_layout else -354
+	_inspector.offset_right = -8 if _touch_layout else -24
+	_inspector.offset_top = 64 if _touch_layout else 116
+	_inspector.offset_bottom = -8 if _touch_layout else -82
 	_inspector.add_theme_stylebox_override("panel", UITheme.style(INK))
 	add_child(_inspector)
 	var info = VBoxContainer.new()
@@ -228,12 +292,12 @@ func _build_ui() -> void:
 	_inspect_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	heading.add_child(_inspect_title)
 	heading.add_child(UITheme.button("×", _close_inspector))
-	var tools = HBoxContainer.new()
-	info.add_child(tools)
-	tools.add_child(UITheme.button("Focus", func(): _focus(selected)))
+	_inspect_tools = HBoxContainer.new()
+	info.add_child(_inspect_tools)
+	_inspect_tools.add_child(UITheme.button("Focus", func(): _focus(selected)))
 	_follow_button = UITheme.button("Follow", func(): _follow(selected))
-	tools.add_child(_follow_button)
-	tools.add_child(UITheme.button("Trace effects", func(): _request_events(selected)))
+	_inspect_tools.add_child(_follow_button)
+	_inspect_tools.add_child(UITheme.button("Trace effects", func(): _request_events(selected)))
 	_inspect_body = RichTextLabel.new()
 	_inspect_body.bbcode_enabled = false
 	_inspect_body.selection_enabled = true
@@ -247,18 +311,19 @@ func _build_ui() -> void:
 	footer.position = Vector2(24, -60)
 	footer.add_theme_stylebox_override("panel", UITheme.style(Color(0.03, 0.06, 0.075, 0.78), 10))
 	add_child(footer)
-	footer.add_child(
-		UITheme.label(
-			"DRAG  orbit     W A S D  pan     WHEEL  zoom     CLICK  inspect     ALT  select glass",
-			11,
-			MUTED
-		)
-	)
+	_hint = UITheme.label(_camera_hint(), 11, MUTED)
+	footer.add_child(_hint)
+	if _touch_layout:
+		footer.offset_left = 8
+		footer.offset_top = -66
+		footer.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		_hint.add_theme_font_size_override("font_size", 12)
 	_stats = UITheme.label("", 11, MUTED)
 	_stats.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
 	_stats.position = Vector2(-390, -40)
 	_stats.size = Vector2(365, 20)
 	_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_stats.visible = not _touch_layout
 	add_child(_stats)
 	_toast = UITheme.label("", 13, AMBER)
 	_toast.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
@@ -266,18 +331,35 @@ func _build_ui() -> void:
 	_toast.size = Vector2(540, 26)
 	_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	add_child(_toast)
-	_empty = UITheme.label("The world is connecting.\nIts inhabitants will appear here.", 20, PAPER)
+	_empty = UITheme.label("", 20, PAPER)
 	_empty.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	_empty.position = Vector2(-180, -30)
 	_empty.size = Vector2(460, 90)
 	_empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	add_child(_empty)
-	_sidebar()
+	_spinner = Control.new()
+	_spinner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_spinner.draw.connect(
+		func(): _spinner.draw_arc(Vector2.ZERO, 14, 0, TAU * 0.75, 32, AMBER, 3, true)
+	)
+	add_child(_spinner)
 	_entry = ConnectionEntry.new()
-	_entry.setup(mode)
+	_entry.setup(mode, _touch_layout)
 	_entry.submitted.connect(_submit_connection)
 	add_child(_entry)
 	_entry.hide()
+	if _touch_layout:
+		_camera_menu = UITheme.button("Camera", func(): _modes.visible = not _modes.visible)
+		_camera_menu.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+		_camera_menu.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		_camera_menu.offset_right = -8
+		_camera_menu.offset_top = 8
+		add_child(_camera_menu)
+		move_child(_modes, -1)
+		_modes.hide()
+		for button in _modes.get_children():
+			button.pressed.connect(_modes.hide)
+		move_child(_entry, -1)
 
 
 func _submit_connection(supplied: String, view_mode: String) -> void:
@@ -286,48 +368,12 @@ func _submit_connection(supplied: String, view_mode: String) -> void:
 	_connect()
 
 
-func _sidebar() -> void:
-	for child in _left_content.get_children():
-		child.queue_free()
-	_feed = null
-	if _tab == "record":
-		_left_content.add_child(UITheme.label("What leaves a trace", 20))
-		var subtitle = UITheme.label("Actions, consequences, and their authors.", 12, MUTED)
-		subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_left_content.add_child(subtitle)
-		_feed = RichTextLabel.new()
-		_feed.bbcode_enabled = true
-		_feed.meta_clicked.connect(_trace_event)
-		_feed.fit_content = true
-		_feed.custom_minimum_size = Vector2(250, 200)
-		_feed.add_theme_font_size_override("normal_font_size", 13)
-		_left_content.add_child(_feed)
-		_left_content.add_child(UITheme.button("Recent record", _recent_record))
-		_update_feed()
-	elif _tab == "explore":
-		_left_content.add_child(UITheme.label("Read the world", 20))
-		var search = LineEdit.new()
-		search.placeholder_text = "Find a named object…"
-		_left_content.add_child(search)
-		var results = VBoxContainer.new()
-		_left_content.add_child(results)
-		search.text_changed.connect(_search_objects.bind(results))
-		_left_content.add_child(UITheme.label("OVERLAYS", 10, AMBER))
-		_left_content.add_child(
-			UITheme.button("Object bounds", func(): world.show_bounds = not world.show_bounds)
-		)
-		_left_content.add_child(
-			UITheme.button("Interest cells", func(): world.show_cells = not world.show_cells)
-		)
-		_left_content.add_child(UITheme.button("Navigation", _request_navigation))
-
-
 func _connect() -> void:
 	if key.is_empty():
 		return
 	if socket.get_ready_state() != WebSocketPeer.STATE_CLOSED:
 		socket.close()
-	protocol.reset()
+	protocol.resync()
 	socket = WebSocketPeer.new()
 	socket.inbound_buffer_size = 8 * 1024 * 1024
 	hello_sent = false
@@ -355,6 +401,9 @@ func _text(message: Dictionary) -> void:
 			assets.root_url = str(message.get("assets", server_base + "/assets/"))
 			if assets.root_url.begins_with("/"):
 				assets.root_url = server_base + assets.root_url
+			if world.surveying:
+				_request_plots(0)
+			_last_view = target
 			_send({"t": "view", "pos": _server_array(target)})
 		"terrain":
 			world.add_terrain(message)
@@ -365,11 +414,22 @@ func _text(message: Dictionary) -> void:
 			for material in message.get("materials", []):
 				materials[int(material.id)] = material
 			for model in message.get("models", []):
-				models[int(model.id)] = model
-			world.world_ambient_lux = float(
-				message.get("world", {}).get("ambient_lux", world.world_ambient_lux)
-			)
-			world.invalidate_model_data()
+				if model.get("removed", false):
+					models.erase(int(model.id))
+				else:
+					models[int(model.id)] = model
+			if message.has("world"):
+				var lighting = message.world
+				if lighting.has("sun_direction"):
+					var sun = lighting.sun_direction
+					world.set_world_lighting(lighting.ambient_lux, Vector3(sun[0], sun[1], sun[2]))
+				if lighting.has("ground"):
+					world.set_world_ground(lighting.ground)
+				world.sun.update_sky(_environment, world.daylight())
+			if message.has("models") or message.has("materials") or message.has("terms"):
+				world.invalidate_model_data()
+		"assets":
+			assets.add_summaries(message.get("assets", {}), message.get("unknown", []))
 		"metadata":
 			for row in message.get("objects", []):
 				if objects.get(str(row.h), {}) != row:
@@ -380,21 +440,23 @@ func _text(message: Dictionary) -> void:
 			for event in message.get("events", []):
 				records[int(event.id)] = event
 				event_since = maxi(event_since, int(event.id))
-			_feed_dirty = true
+			_prune_records()
 			if not selected.is_empty() and message.has("thing"):
 				_update_inspector(message)
 		"event":
 			if message.has("id") and message.has("kind"):
 				records[int(message.id)] = message
 				event_since = maxi(event_since, int(message.id))
-				_feed_dirty = true
+				_prune_records()
 		"debug":
 			world.debug_segments = message.get("segments", [])
 			for triangle in message.get("triangles", []):
 				for index in 3:
 					world.debug_segments.append([triangle[index], triangle[(index + 1) % 3]])
 		"inspection", "result":
-			if int(message.get("id", -2)) == inspect_id:
+			if int(message.get("id", -2)) == _plots_id:
+				_plots_received(message)
+			elif int(message.get("id", -2)) == inspect_id:
 				_update_inspector(message)
 		"bye":
 			var reason = str(message.get("reason", "Connection closed"))
@@ -421,6 +483,8 @@ func _name(handle: String) -> String:
 func _select(handle: String) -> void:
 	if handle.is_empty():
 		return
+	world.selected_plot = 0
+	_inspect_tools.show()
 	selected = handle
 	inspect_details = {}
 	world.selected = handle
@@ -445,14 +509,14 @@ func _update_inspector(details: Dictionary) -> void:
 	text += "\n\nMEASURED IN THE WORLD\n"
 	var position = row.position
 	text += "Position  %.2f, %.2f, %.2f m\n" % [position.x, position.y, position.z]
-	var manifest = assets.cache.get(row.asset, {}).get("manifest", {})
-	if manifest.has("size"):
-		var dimensions = manifest.size
+	var measured = inspection.get("measured", {})
+	if measured.has("size_m"):
+		var dimensions = measured.size_m
 		text += "Size  %.2f × %.2f × %.2f m\n" % [dimensions[0], dimensions[1], dimensions[2]]
-	if manifest.has("volume"):
-		text += "Solid volume  %.5f m³\n" % float(manifest.volume)
-	if manifest.has("capacity"):
-		text += "Capacity  %.3f L\n" % (float(manifest.capacity) * 1000)
+	if measured.has("volume_m3"):
+		text += "Solid volume  %.5f m³\n" % float(measured.volume_m3)
+	if measured.has("capacity_l"):
+		text += "Capacity  %.3f L\n" % float(measured.capacity_l)
 	text += "Owner  " + str(metadata.get("owner", "—")) + "\n"
 	text += "\nDECLARED STATE\n"
 	for term in row.states:
@@ -461,7 +525,14 @@ func _update_inspector(details: Dictionary) -> void:
 			"%s  %s %s\n"
 			% [
 				str(declaration.get("name", term)),
-				str(snappedf(float(row.states[term]), 0.0001)),
+				str(
+					snappedf(
+						protocol.state_at(
+							row.states[term], protocol.render_step(Time.get_ticks_msec())
+						),
+						0.0001
+					)
+				),
 				str(declaration.get("unit", ""))
 			]
 		)
@@ -492,45 +563,19 @@ func _update_inspector(details: Dictionary) -> void:
 func _request_events(thing = "") -> void:
 	if not thing.is_empty():
 		trace_thing = thing
-		trace_root = 0
 	var request = {"t": "events", "since": event_since, "limit": 40, "detail": false}
-	if trace_root > 0:
-		request.merge({"root": trace_root, "since": 0, "limit": 200}, true)
-	elif not trace_thing.is_empty():
+	if not trace_thing.is_empty():
 		request.merge({"thing": trace_thing, "since": 0}, true)
 	_send(request)
 
 
-func _update_feed() -> void:
-	if is_instance_valid(_feed):
-		_feed.text = RecordFeed.format(records, trace_root, trace_thing)
-
-
-func _flush_feed() -> void:
-	if not _feed_dirty:
-		return
-	_feed_dirty = false
+## Keep the newest records for the inspector's causal record.
+func _prune_records() -> void:
 	if records.size() > 4096:
 		var ids = records.keys()
 		ids.sort()
 		for index in ids.size() - 3072:
 			records.erase(ids[index])
-	_update_feed()
-
-
-func _trace_event(event_id) -> void:
-	var event = records.get(int(event_id), {})
-	trace_root = int(event.get("root", event_id))
-	trace_thing = ""
-	_request_events()
-	_update_feed()
-
-
-func _recent_record() -> void:
-	trace_root = 0
-	trace_thing = ""
-	_request_events()
-	_update_feed()
 
 
 func _follow(handle: String) -> void:
@@ -555,17 +600,67 @@ func _focus(handle: String) -> void:
 	distance = clampf(box.size.length() * 1.6, 3, 90)
 
 
+func _view_loaded() -> bool:
+	var point = Stream.to_server(target)
+	return protocol.cells.has(
+		Vector2i(floori(point.x / protocol.cell_m), floori(point.y / protocol.cell_m))
+	)
+
+
 func _frame_world() -> void:
 	follow_handle = ""
-	if protocol.entities.is_empty():
-		return
 	var center = Vector3.ZERO
 	for row in protocol.entities.values():
 		center += row.position
-	target = Stream.to_view(center / protocol.entities.size())
+	target = Stream.to_view(center / maxi(1, protocol.entities.size()))
 	distance = 28
-	orbit_pitch = 0.48
+	orbit_pitch = OVERVIEW_PITCH
 	_framed = true
+
+
+func _camera_hint() -> String:
+	if _touch_layout:
+		return (
+			"Drag to orbit · Pinch to zoom\nTwo fingers to pan · Tap to inspect plots"
+			if _survey.visible
+			else "Drag to orbit · Pinch to zoom\nTwo fingers to pan · Tap to inspect · Hold for glass"
+		)
+	var controls = "DRAG  orbit     WASD / MIDDLE DRAG  pan     E  rise     Q  lower     WHEEL  zoom"
+	return (
+		controls
+		+ (
+			"     CLICK  inspect plot"
+			if _survey.visible
+			else "     CLICK  inspect     ALT  select glass"
+		)
+	)
+
+
+func _toggle_survey() -> void:
+	_survey.visible = not _survey.visible
+	world.surveying = _survey.visible
+	_survey_button.text = "Exit survey" if _survey.visible else "Survey"
+	_hint.text = _camera_hint()
+	if _survey.visible:
+		_survey.saved_target = target
+		_survey.saved_distance = distance
+		_survey.saved_yaw = orbit_yaw
+		_survey.saved_pitch = orbit_pitch
+		follow_handle = ""
+		target = Vector3.ZERO
+		distance = 180
+		orbit_yaw = 0
+		orbit_pitch = 1.45
+		_plots_clock = 0
+		_request_plots(0)
+	else:
+		target = _survey.saved_target
+		distance = _survey.saved_distance
+		orbit_yaw = _survey.saved_yaw
+		orbit_pitch = _survey.saved_pitch
+		if world.selected_plot:
+			_close_inspector()
+	world.set_plots(world.plots)
 
 
 func _toggle_debug() -> void:
@@ -576,10 +671,18 @@ func _toggle_debug() -> void:
 		_send({"t": "debug", "kind": "stats", "around": _server_array(target), "radius": 32})
 
 
-func _cycle_quality() -> void:
-	render_scale = 0.65 if render_scale < 0.6 else (1.0 if render_scale < 0.9 else 0.5)
-	_resize_view()
-	_notify("Render scale %d%%" % int(render_scale * 100))
+func _open_graphics() -> void:
+	if not is_instance_valid(_graphics):
+		_graphics = GraphicsPanel.new(render_scale, shadows_enabled, antialiasing_enabled)
+		_graphics.changed.connect(
+			func(scale, shadows, antialiasing):
+				render_scale = scale
+				shadows_enabled = shadows
+				antialiasing_enabled = antialiasing
+				_resize_view()
+		)
+		add_child(_graphics)
+	_graphics.popup_centered()
 
 
 func _server_array(position: Vector3) -> Array:
@@ -598,50 +701,70 @@ func _free_camera() -> void:
 	_notify("Free camera")
 
 
-func _show_tab(tab: String) -> void:
-	_tab = tab
-	_sidebar()
-	if tab == "record":
-		_request_events()
-
-
 func _close_inspector() -> void:
 	selected = ""
 	world.selected = ""
+	world.selected_plot = 0
 	_inspector.hide()
 
 
-func _request_navigation() -> void:
-	_send({"t": "debug", "kind": "nav", "around": _server_array(target), "radius": 32})
+## Every surveyed parcel, including the public ways.
+func _request_plots(cursor: int) -> void:
+	if cursor == 0:
+		_plots_page = []
+	_plots_id = _send({"t": "inspect", "target": "survey", "limit": 100, "cursor": cursor})
 
 
-func _search_objects(query: String, results: VBoxContainer) -> void:
-	for child in results.get_children():
-		child.queue_free()
-	var found = 0
-	for handle in protocol.entities:
-		var title = _name(handle)
-		if not query.is_empty() and not query.to_lower() in title.to_lower():
-			continue
-		results.add_child(UITheme.button(title, _select.bind(handle)))
-		found += 1
-		if found >= 30:
-			break
+func _plots_received(message: Dictionary) -> void:
+	if message.has("error") or message.get("ok", true) == false:
+		_notify(
+			(
+				"Could not load plot outlines: "
+				+ str(message.get("problem", message.get("error", "request failed")))
+			)
+		)
+		return
+	_plots_page.append_array(message.get("land", []))
+	if message.get("more", false) and message.get("next_cursor") != null:
+		_request_plots(int(message.next_cursor))
+		return
+	world.set_plots(_plots_page)
+	if world.selected_plot:
+		_select_plot(world.selected_plot)
+
+
+func _select_plot(id: int) -> void:
+	for plot in world.plots:
+		if int(plot.plot) == id:
+			selected = ""
+			world.selected = ""
+			follow_handle = ""
+			world.selected_plot = id
+			_inspector.show()
+			_inspect_tools.hide()
+			_inspect_title.text = "Plot %d" % id
+			_inspect_body.text = InspectionText.plot_record(plot)
+			return
 
 
 func _ui_diagnostics() -> Dictionary:
 	if not browser_diagnostics:
 		return {}
-	var result = {"tab": _tab}
-	result.controls = UIProbe.controls([_left_content, _inspector, _entry])
+	var result = {
+		"objects": UIProbe.object_points(world, camera, size, Vector2(viewport.size), _name),
+		"graphics":
+		{"scale": render_scale, "shadows": shadows_enabled, "antialiasing": antialiasing_enabled}
+	}
+	result.camera = {"yaw": orbit_yaw, "target": _server_array(target), "distance": distance}
+	result.viewport = [viewport.size.x, viewport.size.y]
+	var controls = [_modes, _inspector, _entry]
+	if _camera_menu:
+		controls.append(_camera_menu)
+	if _graphics and _graphics.visible:
+		controls.append(_graphics)
+	result.controls = UIProbe.controls(controls)
 	if _entry.visible:
 		result.connection = _entry.diagnostics()
-	if is_instance_valid(_feed):
-		result.record = {
-			"text": _feed.get_parsed_text(),
-			"rect": UIProbe.rect(_feed),
-			"links": RecordFeed.link_layout(_feed)
-		}
 	return result
 
 
@@ -672,9 +795,17 @@ func _process(delta: float) -> void:
 				socket.close(1002, "Replication decode failed")
 				break
 		protocol.finish_batch()
-		_flush_feed()
+		if connected:
+			# Kept small so a reply stays well under the server's send budget.
+			var wanted = assets.take_summary_requests(256)
+			if not wanted.is_empty():
+				_send({"t": "assets", "hashes": wanted})
 	elif state == WebSocketPeer.STATE_CLOSED:
 		connected = false
+		# The bye can arrive in the same frame as the close; its reason is on the close too.
+		var reason = socket.get_close_reason()
+		if not key.is_empty() and reason in ["bad_key", "mode_not_allowed"]:
+			_text({"t": "bye", "reason": reason})
 		if not key.is_empty() and Time.get_ticks_msec() > reconnect_ms:
 			_connect()
 	network_ms = (Time.get_ticks_usec() - began) * 0.001
@@ -700,20 +831,35 @@ func _process(delta: float) -> void:
 		)
 	if movement.length_squared() > 0:
 		follow_handle = ""
-		target += Basis(Vector3.UP, orbit_yaw) * movement.normalized() * delta * distance * 0.45
-	var direction = Vector3(
-		sin(orbit_yaw) * cos(orbit_pitch), sin(orbit_pitch), cos(orbit_yaw) * cos(orbit_pitch)
-	)
-	camera.position = target + direction * distance
-	camera.look_at(target, Vector3.UP)
-	world.camera_position = camera.position
-	if connected and camera.position.distance_to(_last_view) > 3:
-		_last_view = camera.position
-		_send({"t": "view", "pos": _server_array(camera.position)})
+		# Keep keyboard travel usable when the orbit radius is small.
+		var speed = maxf(distance, lerpf(50.0, 25.0, smoothstep(1.2, 25.0, distance))) * 0.45
+		target += Basis(Vector3.UP, orbit_yaw) * movement.normalized() * delta * speed
+	var basis = _camera_basis()
+	camera.transform = Transform3D(basis, target + basis.z * distance)
+	world.meter.subject = target
+	world.update_camera_view(camera)
+	# Interest follows the point being looked at, so zooming out keeps it in view.
+	if connected and target.distance_to(_last_view) > 3:
+		_last_view = target
+		_send({"t": "view", "pos": _server_array(target)})
 	_clock += delta
 	_events_clock += delta
 	_toast.modulate.a = maxf(0, _toast.modulate.a - delta * 0.08)
+	# Until the looked-at cell has arrived, the view is loading rather than empty.
+	var loading = not connected or not _view_loaded()
 	_empty.visible = protocol.entities.is_empty() and not _entry.visible
+	_focus_marker.visible = not _entry.visible and not protocol.entities.is_empty()
+	if _focus_marker.visible:
+		_focus_marker.set_distance(distance)
+	_empty.text = (
+		"Loading the world…"
+		if loading
+		else "Nothing near this spot.\nChoose Home to return to the world."
+	)
+	_spinner.visible = _empty.visible and loading
+	if _spinner.visible:
+		_spinner.position = size / 2 + Vector2(50, -62)
+		_spinner.rotation += delta * 6
 	if _clock > 0.5:
 		_clock = 0
 		_status.text = (
@@ -725,6 +871,10 @@ func _process(delta: float) -> void:
 			"%d FPS  ·  %.1f ms view  ·  %.2f MB assets"
 			% [Engine.get_frames_per_second(), world.frame_ms, assets.downloaded_bytes / 1048576.0]
 		)
+		if _survey.visible:
+			_stats.text = _survey.coordinates(
+				camera, get_global_mouse_position() * Vector2(viewport.size) / size
+			)
 		if not selected.is_empty():
 			_update_inspector({})
 		if OS.has_feature("web"):
@@ -747,9 +897,8 @@ func _process(delta: float) -> void:
 									"following": follow_handle,
 									"inspection_ready": not inspect_details.is_empty(),
 									"records": records.size(),
-									"trace_root": trace_root,
 									"debug": _debug,
-									"groups": world.groups.size(),
+									"groups": world.groups.size() - int(world.groups.has("proxy")),
 									"loading": world.loading_counts(),
 									"ui": _ui_diagnostics(),
 									"asset_bytes": assets.downloaded_bytes,
@@ -774,46 +923,83 @@ func _process(delta: float) -> void:
 					true
 				)
 			)
+	if world.surveying and connected:
+		_plots_clock += delta
+		if _plots_clock > 10:
+			_plots_clock = 0
+			_request_plots(0)
 	if _events_clock > 3 and connected:
 		_events_clock = 0
 		_request_events()
 
 
+func _orbit_by(delta: Vector2) -> void:
+	orbit_yaw -= delta.x * 0.006
+	orbit_pitch = clampf(orbit_pitch + delta.y * 0.004, 0.04, 1.45)
+
+
+func _camera_basis() -> Basis:
+	return Basis(Vector3.UP, orbit_yaw) * Basis(Vector3.RIGHT, -orbit_pitch)
+
+
+## Perspective scale on the plane through the orbit target, in logical window pixels.
+func _screen_offset(offset: Vector2, depth: float) -> Vector3:
+	var meters_per_pixel = 2 * depth * tan(deg_to_rad(camera.fov) * 0.5) / size.y
+	return _camera_basis() * Vector3(offset.x, -offset.y, 0) * meters_per_pixel
+
+
+func _pan_by(delta: Vector2) -> void:
+	follow_handle = ""
+	target += _screen_offset(-delta, distance)
+
+
+func _zoom_by(factor: float, anchor: Vector2) -> void:
+	var next_distance = clampf(distance * factor, 1.2, world.horizon_distance * 0.8)
+	if follow_handle.is_empty():
+		target += _screen_offset(anchor - size * 0.5, distance - next_distance)
+	distance = next_distance
+
+
+func _pick_at(position_in_view: Vector2, include_transparent: bool) -> void:
+	var point = position_in_view * Vector2(viewport.size) / size
+	var origin = camera.project_ray_origin(point)
+	var normal = camera.project_ray_normal(point)
+	if world.surveying and not include_transparent:
+		_select_plot(world.plot_at(origin, normal))
+	else:
+		_select(
+			world.pick(origin, normal, include_transparent, selected if include_transparent else "")
+		)
+
+
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
+		return
 	if event is InputEventMouseButton:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			distance = maxf(1.2, distance * 0.88)
-		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			distance = minf(250, distance / 0.88)
+		# Trackpads report fractional wheel steps; a mouse notch is one step.
+		var steps = clampf(event.factor, 0.05, 3.0) if event.factor > 0 else 1.0
+		if event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_zoom_by(pow(0.95, steps), event.position)
+		if event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_zoom_by(pow(0.95, -steps), event.position)
+		if event.pressed:
+			get_viewport().gui_release_focus()
 		if event.button_index == MOUSE_BUTTON_LEFT or event.button_index == MOUSE_BUTTON_RIGHT:
 			_orbit = event.pressed
 			if event.pressed:
 				_click_start = event.position
 				_dragged = false
 			elif event.button_index == MOUSE_BUTTON_LEFT and not _dragged:
-				var point = event.position * Vector2(viewport.size) / size
-				_select(
-					world.pick(
-						camera.project_ray_origin(point),
-						camera.project_ray_normal(point),
-						event.alt_pressed
-					)
-				)
+				_pick_at(event.position, event.alt_pressed)
 		if event.button_index == MOUSE_BUTTON_MIDDLE:
 			_pan = event.pressed
 	elif event is InputEventMouseMotion:
 		if event.position.distance_to(_click_start) > 5:
 			_dragged = true
 		if _orbit:
-			orbit_yaw -= event.relative.x * 0.006
-			orbit_pitch = clampf(orbit_pitch + event.relative.y * 0.004, 0.04, 1.45)
+			_orbit_by(event.relative)
 		if _pan:
-			follow_handle = ""
-			target += (
-				(-camera.basis.x * event.relative.x + camera.basis.y * event.relative.y)
-				* distance
-				* 0.0015
-			)
+			_pan_by(event.relative)
 	elif event is InputEventKey and event.pressed:
 		if event.keycode == KEY_H:
 			_frame_world()

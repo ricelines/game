@@ -1998,6 +1998,8 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
         if (touched.insert(child.bits).second)
           related.push_back(child.bits);
   }
+  std::vector<std::uint64_t> supported;
+  bool searching = false;
   for (auto bits : touched) {
     auto found = n.bodies.find(bits);
     if (found == n.bodies.end()) {
@@ -2033,6 +2035,29 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
     if (dirty)
       out.moved.push_back({bits});
     if (dirty && !n.attachments.contains(bits)) {
+      supported.push_back(bits);
+      searching |= !body.character && body.spec.motion != Motion::Static;
+    }
+  }
+  // What a moved rigid body rests on comes from its contacts. One pass over the
+  // world's contacts serves every moved body; scanning them per body cost a
+  // tenth of a busy step. The last matching contact wins, as it did per body.
+  std::unordered_map<std::uint64_t, Handle> resting_on;
+  if (searching) {
+    std::unordered_set<std::uint64_t> wanted(supported.begin(), supported.end());
+    for (const auto &[pair, contact] : n.listener.pairs) {
+      (void)pair;
+      if (contact.sensor)
+        continue;
+      if (contact.normal.z < 0 && wanted.contains(contact.first.bits))
+        resting_on[contact.first.bits] = contact.second;
+      if (contact.normal.z > 0 && wanted.contains(contact.second.bits))
+        resting_on[contact.second.bits] = contact.first;
+    }
+  }
+  for (auto bits : supported) {
+    auto &body = n.bodies.at(bits);
+    {
       Handle support;
       if (body.character) {
         auto id = body.character->GetGroundBodyID();
@@ -2040,15 +2065,8 @@ void step(Space &space, amber::ObjectState &objects_state, PhysicalRelations &re
         if (body.character->IsSupported() && found)
           support = found;
       } else if (body.spec.motion != Motion::Static) {
-        for (const auto &[pair, contact] : n.listener.pairs) {
-          (void)pair;
-          if (contact.sensor)
-            continue;
-          if (contact.first.bits == bits && contact.normal.z < 0)
-            support = contact.second;
-          if (contact.second.bits == bits && contact.normal.z > 0)
-            support = contact.first;
-        }
+        if (const auto found = resting_on.find(bits); found != resting_on.end())
+          support = found->second;
         auto *existing = relations.supports.in.get(Handle{bits}.slot());
         if (!support && !n.physics.GetBodyInterface().IsActive(body.body) && existing &&
             !existing->empty())

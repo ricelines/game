@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <numeric>
+#include <set>
 #include <thread>
 #include <tracy/Tracy.hpp>
 
@@ -32,6 +33,34 @@ catalog::Hash hash_text(const std::array<std::uint8_t, 32> &bytes) {
   return out;
 }
 } // namespace
+int list_assets(const RunOptions &launch) {
+  const auto path =
+      launch.restore.empty() ? recovery::latest_snapshot(launch.data) : launch.restore;
+  auto rows = nlohmann::json::array();
+  if (!path.empty()) {
+    const auto bytes = snap::read_file(path);
+    const std::array<std::string_view, 1> versions{runtime_version};
+    const auto view = snap::parse(bytes, versions);
+    auto in = snap::section_input(view, snap::tags[4]);
+    catalog::Models models;
+    catalog::ParameterBlocks parameters;
+    catalog::read_models(in, models);
+    catalog::read_parameters(in, parameters);
+    std::set<std::pair<catalog::Hash, std::string>> seen;
+    const auto add = [&](const catalog::Hash &asset, const std::string &canonical) {
+      if (seen.emplace(asset, canonical).second)
+        rows.push_back({{"asset", asset}, {"canonical_params", canonical}});
+    };
+    for (const auto &model : models.rows)
+      if (model.id && model.part_name.empty())
+        add(model.asset, model.canonical_params);
+    for (const auto &block : parameters.rows)
+      if (block.id)
+        add(block.asset, block.canonical_params);
+  }
+  std::cout << nlohmann::json{{"snapshot", path.string()}, {"assets", rows}}.dump() << '\n';
+  return 0;
+}
 int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
   auto restore_path = launch.restore;
   if (restore_path.empty())
@@ -53,6 +82,8 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
                         settings.control_max});
   space::State space_state(settings.space, settings.light_cell_m);
   step::State step_state;
+  auto &solar = step_state.solar;
+  solar.day_seconds = settings.solar_day_seconds;
 
   const auto plan = start::read_plan(launch.plan);
   settings.land.way_group = plan.at("land").at("way_group").get<GroupId>();
@@ -91,6 +122,8 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
   declare_construction_actions(terms, native_declarations);
   declare_model_edit(terms, native_declarations);
   declare_physical_actions(terms, native_declarations);
+  declare_solar_clock(terms, native_declarations);
+  declare_model_removal(terms, native_declarations);
   const auto role = [&](const char *group, const char *name) {
     return mechanical.values.at(group).at(name).get<TermId>();
   };
@@ -113,8 +146,6 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
   auto &instance_text = catalog_state.instance_text;
   auto &baked_measurements = catalog_state.baked_measurements;
   auto &runtime_measurements = react_state.runtime_measurements;
-
-  auto &processes = react_state.processes;
 
   auto &authored_relations = react_state.authored_relations;
   auto &relations = react_state.relations;
@@ -177,6 +208,8 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
                                             catalog_state, perm_state, net_state, step_state,
                                             elaborate_state);
     next_record = decoded.next_record;
+    if (apply_street_width(objects_state, perm_state, step_state, settings.land))
+      std::cout << "Restored land aligned to configured Street width\n";
     for (const auto &plot : plots.rows)
       if (plot.id)
         space::ensure_terrain(space_state, plot.bounds);
@@ -185,7 +218,9 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
     checkpoint::restore_pending_captures(captures, catalog_root);
     catalog::restore_scripts(scripts, vm, rules, registry, terms, settings.pins,
                              catalog_root / "scripts", launch.data / "scripts");
-    catalog::restore_assets(assets, models, parameters, terms, settings.pins, launch.assets);
+    catalog::restore_assets(catalog_state, objects_state, react_state.model_settings, terms,
+                            settings.pins, launch.assets, settings.light_site_margin_m);
+    catalog::share_saved_parts(catalog_state, objects_state, react_state.model_settings);
     start::bind_relation_reads(relations, authored_relations, terms, physical_relations,
                                relation_terms);
     for (std::uint32_t slot = 1; slot < ids.model.size(); ++slot)
@@ -193,7 +228,8 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
         initial.push_back(ids.at(slot));
   } else {
     start::install_catalog(plan, react_state, registry.hash, settings.pins, settings.scripts,
-                           launch.assets, launch.data / "scripts", catalog_state, symbols);
+                           launch.assets, launch.data / "scripts", catalog_state, symbols,
+                           settings.light_site_margin_m);
     start::install_land(plan, perm_state, space_state, settings.land);
     initial =
         start::install_objects(plan, symbols, catalog_state, terms, objects_state, clock.step);
@@ -205,6 +241,14 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
     start::install_money(plan, symbols, ids, auth, players, groups, ledger);
   }
 
+  const auto sun_at = [&](Step step) {
+    return solar_direction(solar.days_at(step, hz), settings.solar_latitude_deg);
+  };
+  if (const auto it = terms.by_name.find("base.daylight"); it != terms.by_name.end())
+    react_state.world_settings.daylight_term = it->second;
+  update_sun(react_state, values, clock,
+             sun_at(solar.sample_step(clock.step, hz, settings.solar_update_steps)), setup, true);
+
   net::KeyHash operator_key;
   if (launch.network) {
     const auto key_path = launch.data / "keys" / "operator.key";
@@ -212,8 +256,10 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
     operator_key = std::filesystem::exists(key_path) ? net::hash_key_file(key_path)
                                                      : net::create_key_file(key_path);
   }
-  const auto newcomer_model =
-      launch.network ? start::newcomer_model(plan, catalog_state, react_state) : ModelId{};
+  const auto newcomer_model = fixture_case ? ModelId{}
+                                           : start::newcomer_model(plan, launch.assets, react_state,
+                                                                   catalog_state.newcomer_body);
+  catalog_state.newcomer_body = newcomer_model;
   react::RuleChange fixture_rule_change;
   if (fixture_case)
     fixture_rule_change = fixture::install_candidate(
@@ -301,7 +347,8 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
   elaborate::FixtureWorker fixture_worker(std::filesystem::canonical("/proc/self/exe"),
                                           launch.data / "fixtures", settings.fixture_workers,
                                           launch.config, launch.profile);
-  step::authoring::Worker authoring({launch.assets, settings.pins, settings.scripts});
+  step::authoring::Worker authoring(
+      {launch.assets, settings.pins, settings.scripts, settings.light_site_margin_m});
   auto &mutated = step_state.mutated;
   auto &gaps = step_state.gaps;
   auto &inspection_terms = react_state.inspection_terms;
@@ -351,6 +398,25 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
   std::vector<double> phase_ms, phase_cpu_ms;
   double phase_max_ms = 0;
   constexpr std::size_t phase_samples_max = 4096;
+  const auto refresh_sun = [&](react::DeferredEffects &effects) {
+    const auto &world = react_state.world_settings;
+    const auto sun = sun_at(clock.step);
+    if (sun == world.sun_direction)
+      return;
+    const auto previous_daylight = std::max(0.f, world.sun_direction.z);
+    const double before = outdoor_lux(react_state);
+    update_sun(react_state, values, clock, sun, effects);
+    const auto lux = outdoor_lux(react_state);
+    if (lux != before)
+      invalidate_world_illumination(space_state);
+    // A visual binding can use daylight even when the object has no script watching it.
+    if (previous_daylight != std::max(0.f, sun.z))
+      for (const auto &[bits, row] : replication.rows)
+        net::value_changed(replication, Handle{bits}, world.daylight_term);
+    sessions.broadcast(
+        {{"t", "catalog"},
+         {"world", {{"sun_direction", {sun.x, sun.y, sun.z}}, {"ambient_lux", lux}}}});
+  };
   while (!stopping && (fixture_action || clock.step < final_step)) {
     FrameMarkStart("step work");
     for (const auto &completed : capture_writer.take())
@@ -366,6 +432,14 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
                              0,
                              0}
                      : begin_frame(clock, settings.clock, costs, queues, timers, {}, frame_started);
+    if (!fixture_action_phase && !solar.paused &&
+        solar.sample_step(clock.step, hz, settings.solar_update_steps) == clock.step) {
+      react::DeferredEffects effects;
+      refresh_sun(effects);
+      reconcile_effects(values, react_state, step_state, clock, effects);
+      publish_effects(std::move(effects), {}, clock.step, queues, timers, journal,
+                      settings.event_queue_max);
+    }
     advance_permission_deadlines(perm_state, sessions, journal, clock.step, hz,
                                  settings.grant_reminder_seconds, settings.deadlines_per_step,
                                  settings.mailbox_max);
@@ -407,10 +481,14 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
           event.result = joined.player ? record::Result::Applied : record::Result::NoEffect;
           event.changed = joined.player != 0;
           event.things = joined.objects;
-          if (joined.player)
+          if (joined.player) {
+            const auto welcome = welcome_join(profiles.rows[joined.player], perm_state, react_state,
+                                              settings, clock);
             event.detail = {{"player", "p:" + std::to_string(joined.player)},
-                            {"player_name", profiles.rows[joined.player].name}};
-          else
+                            {"player_name", profiles.rows[joined.player].name},
+                            {"architect", welcome.architect},
+                            {"money", welcome.money}};
+          } else
             event.detail = {{"player_name", request->name}, {"reason", joined.refusal}};
           const auto origin = journal.append(std::move(event));
           if (!joined.player)
@@ -558,7 +636,7 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
           for (auto model : installed.changed_models)
             react::project_model(triggers, models, scripts, terms, model);
           publish_catalog_changes(sessions, models, model_text, terms, materials, appearance,
-                                  outdoor_lux(react_state), installed);
+                                  world_view(react_state, catalog_state), installed);
           deliver_input(inputs, sessions, hearing, settings.perception.events_per_response,
                         input.id, {std::move(installed.reply), origin});
           continue;
@@ -607,17 +685,18 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
                   [&](auto operation) {
                     using Operation = decltype(operation);
                     if constexpr (std::is_same_v<Operation, react::MechanicAction>) {
-                      return native_mechanics(objects_state, react_state, perm_state, space_state,
-                                              physical_terms, settings.perception.reach_m,
-                                              operation, action->call);
+                      return native_mechanics(catalog_state, objects_state, react_state, perm_state,
+                                              space_state, physical_terms,
+                                              settings.perception.reach_m, operation, action->call);
                     } else if constexpr (std::is_same_v<Operation, react::ConstructionAction>) {
-                      return native_construction(objects_state, catalog_state, react_state,
-                                                 perm_state, geometry, space_state,
-                                                 physics_defaults, operation, action->call);
+                      return native_construction(
+                          objects_state, catalog_state, react_state, perm_state, geometry,
+                          space_state, physics_defaults, newcomer_model, operation, action->call);
                     } else if constexpr (std::is_same_v<Operation, react::ExchangeAction>) {
                       return native_exchange(objects_state, perm_state, space_state, delivery,
                                              settings, operation, action->call,
-                                             react_state.terms.by_name.at("base.plot_changed"));
+                                             react_state.terms.by_name.at("base.plot_changed"),
+                                             profiles);
                     } else if constexpr (std::is_same_v<Operation, react::PermissionAction>) {
                       return native_permissions(catalog_state, react_state, perm_state,
                                                 objects_state, settings.land, architect, operation,
@@ -625,6 +704,11 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
                     } else if constexpr (std::is_same_v<Operation, react::ScriptAction>) {
                       return native_scripts(catalog_state, react_state, perm_state, objects_state,
                                             role("events", "start"), operation, action->call);
+                    } else if constexpr (std::is_same_v<Operation, react::SolarAction>) {
+                      auto result = set_solar_clock(solar, action->call, architect);
+                      if (result.changed)
+                        refresh_sun(result.effects);
+                      return result;
                     } else if constexpr (std::is_same_v<Operation, react::ValueAction>) {
                       return native_values(players, models, values, react_state, relation_terms,
                                            roles, operation, action->call);
@@ -688,7 +772,7 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
             if (completed.world_ambient_changed)
               invalidate_world_illumination(space_state);
             publish_catalog_changes(sessions, models, model_text, terms, materials, appearance,
-                                    outdoor_lux(react_state), completed);
+                                    world_view(react_state, catalog_state), completed);
             publish_object_changes(sessions, ids, auth, parent, catalog_state,
                                    completed.changed_objects);
             for (const auto &[recipient, notice] : completed.notices)
@@ -719,8 +803,7 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
               }
             const auto first_changed = mutated.size();
             reconcile_effects(values, react_state, step_state, clock, completed.effects);
-            publish_value_changes(replication, processes,
-                                  std::span(mutated).subspan(first_changed));
+            publish_value_changes(replication, std::span(mutated).subspan(first_changed));
             action->changed = completed.changed || completed.effects.changed;
             action->created = completed.created_objects;
             action->outcome = finish_native(*action, completed, ids, attribution(objects), models,
@@ -740,7 +823,7 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
       auto &handler = std::get<HandlerRun>(*selected);
       const auto first_changed = mutated.size();
       reconcile_effects(values, react_state, step_state, clock, handler.completed.effects);
-      publish_value_changes(replication, processes, std::span(mutated).subspan(first_changed));
+      publish_value_changes(replication, std::span(mutated).subspan(first_changed));
       if (auto call = finish_handler_segment(execution, journal, queues, timers, clock.step, hz,
                                              settings.event_queue_max)) {
         const auto &waiting = std::get<HandlerRun>(execution.back());
@@ -781,7 +864,7 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
     physics.relations.insert(physics.relations.end(), relation_changes.begin(),
                              relation_changes.end());
     relation_changes.clear();
-    publish_physical(step_state, journal,
+    publish_physical(step_state, journal, react_state, values, scripts,
                      {role("events", "contact"),
                       {role("relations", "contains"), role("relations", "supports"),
                        role("relations", "attached_to"), role("relations", "in_zone")}},
@@ -800,7 +883,9 @@ int run(const RunOptions &launch, const volatile std::sig_atomic_t &stopping) {
     reconcile_effects(values, react_state, step_state, clock, light_effects);
     publish_effects(std::move(light_effects), {}, clock.step, queues, timers, journal,
                     settings.event_queue_max);
-    publish_value_changes(replication, processes, mutated);
+    refresh_masses(space, step_state.geometry, catalog_state, values, physics_defaults, mutated,
+                   clock);
+    publish_value_changes(replication, mutated);
     mutated.clear();
     refresh_connections(net_state, space_state, step_state, catalog_state, objects_state,
                         physics.moved);

@@ -49,6 +49,7 @@ struct Fixture {
   step::DeliveryTargets &delivery = step_state.delivery;
   react::NativeActions &declarations = react_state.native_declarations;
   cm::CommerceDeclarations ids;
+  net::Profiles profiles;
   perm::LandSettings land_settings{};
   std::size_t mailbox_max = 1;
   std::array<Handle, 2> bodies;
@@ -196,9 +197,9 @@ struct Fixture {
     amber::Settings settings{};
     settings.mailbox_max = mailbox_max;
     settings.land = land_settings;
-    auto out =
-        step::native_exchange(objects_state, perm_state, space_state, delivery, settings, operation,
-                              {{actor, action, target, {}}, std::move(args), {}, 20, 20, {}}, 29);
+    auto out = step::native_exchange(
+        objects_state, perm_state, space_state, delivery, settings, operation,
+        {{actor, action, target, {}}, std::move(args), {}, 20, 20, {}}, 29, profiles);
     const auto custody = std::move(out.custody);
     step::apply_custody(f.objects_state, space_state, {0, 0, 3, 0}, plots, custody, out);
     step::refresh_object_plots(space_state, objects_state, react_state, catalog_state, {20, 20}, {},
@@ -1051,10 +1052,12 @@ void land_refusals_have_fixes_and_denial_records() {
 }
 void plot_changes_dispatch_before_authority_is_removed() {
   Fixture f;
+  f.land_settings.street_width_m = 100;
   f.plots.rows[1].bounds = {990, 50, 1010, 90};
   f.plots.rows[2].bounds = {990, -50, 1010, 50};
   f.plots.rows[2].kind = perm::PlotKind::Street;
   perm::set_plot_owner(f.plots, 2, 0);
+  perm::rebuild_plot_index(f.plots);
   const auto admin = step::declare_admin(f.f.terms, f.declarations);
   const auto permissions = [&](nlohmann::json arguments) {
     return step::native_permissions(
@@ -1204,8 +1207,56 @@ void plot_changes_dispatch_before_authority_is_removed() {
           "plot inspection omitted public build or disagreed with the captured plot facts");
 }
 
+void system_land_is_sold_by_explicit_offer() {
+  Fixture f;
+  f.land_settings.way_group = 1;
+  const auto item = f.item(1, {-4, 0, 0});
+  const auto offer = f.call(f.ids.offer_plot, PlayerId{1}, {{"plot", 1}, {"price", 3}});
+  const auto dedicate = [&](Caller caller, bool architect) {
+    return step::dedicate_plot(
+        f.perm_state, f.objects_state, f.space_state, f.land_settings,
+        {{caller, f.ids.dedicate_plot, {}, {}}, {{"plot", 1}}, {}, 20, 20, {}}, 29, architect);
+  };
+  require(!dedicate(PlayerId{1}, false).reply.at("ok") &&
+              !dedicate(ScriptHolder{1, item.root}, true).reply.at("ok") &&
+              f.offers.rows.at(1).live,
+          "a player or script bypassed architect authority");
+  f.profiles.rows.resize(4);
+  f.profiles.rows[2].roles = {"architect"};
+  const auto change = dedicate(PlayerId{2}, true);
+  const auto &plot = f.plots.rows.at(1);
+  require(
+      change.changed && plot.kind == perm::PlotKind::Lot && plot.owner == 0 && plot.group == 1 &&
+          plot.preset == (2 | (7 << 8)) && f.visible(item.root) &&
+          f.objects_state.objects.owner[item.root.slot()] == 1 && !f.offers.rows.at(1).live &&
+          !change.notices.empty() && !dedicate(PlayerId{2}, true).changed,
+      "dedication disturbed contents, left a sale open, or failed to establish public ownership");
+  rejects(
+      [&] {
+        f.call(f.ids.accept, PlayerId{2}, {{"offer", offer.reply.at("offer")}, {"max_price", 3}});
+      },
+      "an old sale could still be accepted after dedication");
+  const auto post = [&](PlayerId who) {
+    return f.call(f.ids.offer_plot, who, {{"plot", 1}, {"price", 3}});
+  };
+  require(!post(1).changed, "a resident listed system land");
+  const auto listing = post(2).reply.at("offer");
+  require(f.call(f.ids.set_offer_price, PlayerId{2}, {{"offer", listing}, {"price", 4}}).changed &&
+              f.call(f.ids.cancel_offer, PlayerId{2}, {{"offer", listing}}).changed,
+          "architect could not manage the listing");
+  const auto second = post(2).reply.at("offer");
+  f.profiles.rows[2].roles.clear();
+  const auto buy = [&] {
+    return f.call(f.ids.accept, PlayerId{1}, {{"offer", second}, {"max_price", 3}});
+  };
+  require(!buy().changed && plot.owner == 0, "former architect completed a system sale");
+  f.profiles.rows[2].roles = {"architect"};
+  require(buy().changed && f.plots.rows[1].owner == 1,
+          "resident could not buy the architect's listing");
+}
 void land_editing_preserves_grants_and_refreshes_objects() {
   Fixture f;
+  perm::add_plot(f.plots, {0, 0, 0, 0, {-20, -28, 20, -20}, {}, perm::PlotKind::Alley});
   auto item = f.item(1, {-4, 0, 0});
   const auto old = f.objects_state.objects.plot[item.root.slot()];
   require(old == 1, "land fixture plot");
@@ -1215,19 +1266,22 @@ void land_editing_preserves_grants_and_refreshes_objects() {
                          {perm::Scope::plot(1), 1, 31}, {perm::Holder::player(3), 3, false}, 1);
   require(bool(grant), "split grant fixture");
   f.call(f.ids.offer_plot, PlayerId{1}, {{"plot", 1}, {"price", 10}});
+  require(!f.call(f.ids.split_plot, PlayerId{1}, {{"plot", 1}, {"y", 0}}).changed &&
+              f.offers.rows[1].live,
+          "split stranded the rear lot or closed the offer despite refusing the cut");
   const auto split = f.call(f.ids.split_plot, PlayerId{1}, {{"plot", 1}, {"x", -10}});
   require(
-      split.changed && f.plots.rows.size() == 4 && f.plots.rows[1].bounds[2] == -10 &&
-          f.plots.rows[3].bounds[0] == -10 && f.objects_state.objects.plot[item.root.slot()] == 3 &&
-          step::plot_things(f.objects_state, 3) == std::vector{item.root} &&
+      split.changed && f.plots.rows.size() == 5 && f.plots.rows[1].bounds[2] == -10 &&
+          f.plots.rows[4].bounds[0] == -10 && f.objects_state.objects.plot[item.root.slot()] == 4 &&
+          step::plot_things(f.objects_state, 4) == std::vector{item.root} &&
           !f.offers.rows[1].live &&
-          bool(perm::check_scope(perm::Holder::player(3), perm::Scope::plot(3), 1, f.grants, 20)),
+          bool(perm::check_scope(perm::Holder::player(3), perm::Scope::plot(4), 1, f.grants, 20)),
       "split failed bounds, offers, grant copy or membership");
-  const auto joined = f.call(f.ids.join_plots, PlayerId{1}, {{"plots", {3, 1}}});
-  require(joined.changed && f.plots.rows[3].id == 0 && f.plots.rows[1].bounds[2] == 0 &&
+  const auto joined = f.call(f.ids.join_plots, PlayerId{1}, {{"plots", {4, 1}}});
+  require(joined.changed && f.plots.rows[4].id == 0 && f.plots.rows[1].bounds[2] == 0 &&
               f.objects_state.objects.plot[item.root.slot()] == 1 && !joined.notices.empty() &&
-              !f.objects_state.objects.on_plot.contains(3) &&
-              !perm::check_scope(perm::Holder::player(3), perm::Scope::plot(3), 1, f.grants, 20),
+              !f.objects_state.objects.on_plot.contains(4) &&
+              !perm::check_scope(perm::Holder::player(3), perm::Scope::plot(4), 1, f.grants, 20),
           "join failed tombstone, grants, notice or membership");
   const auto abandoned = f.call(f.ids.abandon_plot, PlayerId{1}, {{"plot", 1}});
   require(abandoned.changed && f.plots.rows[1].owner == 0 && !f.visible(item.root) &&
@@ -1241,6 +1295,7 @@ int main() {
     returns_use_inventory_with_static_occupants_and_ignore_full_mailboxes();
     land_refusals_have_fixes_and_denial_records();
     plot_changes_dispatch_before_authority_is_removed();
+    system_land_is_sold_by_explicit_offer();
     land_editing_preserves_grants_and_refreshes_objects();
     offline_notices_survive_restore_and_do_not_fill_the_goods_mailbox();
     wallet_native_authority_is_explicit();

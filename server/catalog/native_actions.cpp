@@ -13,12 +13,14 @@ TermId declare_native(react::NativeActions &native, react::Terms &terms, std::st
     id = existing->second;
     auto actual = catalog::term_json(terms.rows.at(id));
     auto desired = catalog::term_json(expected);
-    for (auto key : {"id", "compared", "distinction"}) {
+    // The engine owns its actions' wording: a restored world takes the running engine's.
+    for (auto key : {"id", "compared", "distinction", "description"}) {
       actual.erase(key);
       desired.erase(key);
     }
     if (actual != desired)
       throw std::invalid_argument("reserved native action metadata mismatch: " + expected.name);
+    terms.rows.at(id).description = expected.description;
   } else
     id = catalog::append_term(
         terms, {expected},

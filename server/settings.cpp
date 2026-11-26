@@ -31,9 +31,18 @@ Settings read_settings(const std::filesystem::path &path, std::string_view profi
   s.land = {f("land", "STREET_WIDTH_M"),  f("land", "PORT_SPACING_M"), f("land", "BLOCK_M"),
             f("land", "WAY_M"),           f("land", "LOT_FRONT_M"),    f("land", "LOT_MIN_M"),
             size("land", "POOL_LOTS_MIN")};
+  s.land.survey_max_span_m = f("land", "SURVEY_MAX_SPAN_M");
+  s.land.survey_max_plots = size("land", "SURVEY_MAX_PLOTS");
   s.space.terrain_tile_m = f("land", "TERRAIN_TILE_M");
   s.clock = {real("clock", "STEP_HZ"), real("clock", "STEP_MARGIN_MS"),
              size("clock", "PHASE_AVERAGE_STEPS")};
+  s.solar_day_seconds = real("sun", "DAY_SECONDS");
+  s.solar_latitude_deg = real("sun", "LATITUDE_DEG");
+  const double interval = real("sun", "UPDATE_SECONDS") * s.clock.step_hz;
+  if (!(s.solar_day_seconds > 0 && std::isfinite(s.solar_day_seconds)) ||
+      !(std::abs(s.solar_latitude_deg) <= 90) || !(interval >= 1 && interval < double(UINT64_MAX)))
+    throw std::invalid_argument("invalid solar day, latitude or update interval");
+  s.solar_update_steps = static_cast<Step>(std::round(interval));
   s.scripts = {size("scripts", "SCRIPT_KB"), real("scripts", "DECLARATION_MS"),
                real("scripts", "HANDLER_MS"), size("scripts", "EVENT_FIELDS_MAX")};
   if (profile == "development")
@@ -72,6 +81,9 @@ Settings read_settings(const std::filesystem::path &path, std::string_view profi
                   size("perception", "EVENTS_PER_RESPONSE")};
   s.actions_page = size("perception", "ACTIONS_PAGE");
   s.light_cell_m = f("perception", "LIGHT_CELL_M");
+  s.light_site_margin_m = f("perception", "LIGHT_SITE_MARGIN_M");
+  if (!std::isfinite(s.light_site_margin_m) || s.light_site_margin_m < 0)
+    throw std::invalid_argument("invalid light site margin");
   s.light_source_radius_m = f("perception", "LIGHT_SOURCE_RADIUS_M");
   s.pins.bake = get.operator()<std::string>("bake", "BAKE_VERSION");
   s.record_queue_batches = size("record", "QUEUE_BATCHES");

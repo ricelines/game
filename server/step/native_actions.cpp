@@ -1,11 +1,13 @@
 #include "action_private.hpp"
 #include "catalog/catalog.hpp"
+#include "commerce_private.hpp"
 #include "replacement_private.hpp"
 #include "settings.hpp"
 #include <stdexcept>
 
 namespace amber::step {
-NativeCompletion native_mechanics(amber::ObjectState &objects_state,
+NativeCompletion native_mechanics(const amber::catalog::State &catalog_state,
+                                  amber::ObjectState &objects_state,
                                   amber::react::State &react_state,
                                   const amber::perm::State &perm_state,
                                   amber::space::State &space_state,
@@ -36,7 +38,7 @@ NativeCompletion native_mechanics(amber::ObjectState &objects_state,
     break;
   }
   case react::MechanicAction::Transfer: {
-    out = transfer_action(react_state, objects_state, perm_state, call);
+    out = transfer_action(catalog_state, react_state, objects_state, perm_state, call);
     break;
   }
   }
@@ -47,7 +49,7 @@ NativeCompletion native_construction(amber::ObjectState &objects_state,
                                      amber::react::State &react_state,
                                      amber::perm::State &perm_state, const GeometryAssets &geometry,
                                      amber::space::State &space_state,
-                                     PhysicsDefaults physics_defaults,
+                                     PhysicsDefaults physics_defaults, ModelId newcomer,
                                      react::ConstructionAction operation, const NativeCall &call) {
   const auto &physics = catalog_state.mechanical.values.at("physics");
   const PhysicsRoles physics_roles{
@@ -115,6 +117,8 @@ NativeCompletion native_construction(amber::ObjectState &objects_state,
                            physics_defaults, call);
     break;
   }
+  case react::ConstructionAction::RemoveModels:
+    return remove_models(objects, catalog_state, react_state, newcomer, call);
   case react::ConstructionAction::ReviseModel: {
     out = revise_model(objects_state, catalog_state, react_state, measurement_roles, geometry,
                        space_state, perm_state, physics_defaults, call);
@@ -131,7 +135,9 @@ NativeCompletion native_construction(amber::ObjectState &objects_state,
 NativeCompletion native_exchange(amber::ObjectState &objects_state, amber::perm::State &perm_state,
                                  space::State &space_state, const DeliveryTargets &delivery,
                                  const amber::Settings &settings, react::ExchangeAction operation,
-                                 const NativeCall &call, TermId plot_changed) {
+                                 const NativeCall &call, TermId plot_changed,
+                                 const net::Profiles &profiles) {
+  const bool architect = commerce_detail::architect(profiles, commerce_detail::actor(call));
   const auto &space = space_state.space;
   const auto mailbox_max = settings.mailbox_max;
   auto &parts = objects_state.parts;
@@ -150,6 +156,15 @@ NativeCompletion native_exchange(amber::ObjectState &objects_state, amber::perm:
 
   NativeCompletion out;
   switch (operation) {
+  case react::ExchangeAction::Survey: {
+    out = survey_land(perm_state, objects_state, space_state, settings.land, call, plot_changed,
+                      architect);
+    break;
+  }
+  case react::ExchangeAction::DedicatePlot:
+    out = dedicate_plot(perm_state, objects_state, space_state, settings.land, call, plot_changed,
+                        architect);
+    break;
   case react::ExchangeAction::AbandonPlot: {
     out =
         abandon_plot(perm_state, objects_state, delivery, space, settings.land, call, plot_changed);
@@ -164,11 +179,11 @@ NativeCompletion native_exchange(amber::ObjectState &objects_state, amber::perm:
     break;
   }
   case react::ExchangeAction::ReturnGoods: {
-    out = return_goods(perm_state, objects_state, delivery, space, call);
+    out = return_goods(perm_state, objects_state, delivery, space, settings.land.way_group, call);
     break;
   }
   case react::ExchangeAction::OfferPlot: {
-    out = offer_plot(perm_state, call);
+    out = offer_plot(perm_state, call, architect);
     break;
   }
   case react::ExchangeAction::SetOfferPrice: {
@@ -205,11 +220,11 @@ NativeCompletion native_exchange(amber::ObjectState &objects_state, amber::perm:
   }
   case react::ExchangeAction::Accept: {
     out = step::accept(perm_state, objects_state, space_state, delivery, settings, call,
-                       plot_changed);
+                       plot_changed, profiles);
     break;
   }
   case react::ExchangeAction::CancelOffer: {
-    out = cancel_offer(perm_state, objects_state, call);
+    out = cancel_offer(perm_state, objects_state, call, architect);
     break;
   }
   case react::ExchangeAction::TradeOpen: {
@@ -329,8 +344,10 @@ NativeCompletion native_values(const perm::Players &players, const catalog::Mode
   }
   case react::ValueAction::WorldSetting: {
     const auto before = outdoor_lux(react_state);
+    const auto ground_before = ground_model(react_state);
     out = editing::world_setting(call, react_state, values, roles);
     out.world_ambient_changed = outdoor_lux(react_state) != before;
+    out.world_ground_changed = ground_model(react_state) != ground_before;
     break;
   }
   case react::ValueAction::PatchState: {

@@ -61,8 +61,8 @@ double binding_value(const ScalarBinding &s, Handle h, const react::ValueRead &v
 }
 ObjectDescription describe_object(Handle h, IdentityRead identity,
                                   const amber::catalog::State &catalog_state,
-                                  const react::ValueRead &values, std::span<const TermId> inspected,
-                                  Step now, double hz) {
+                                  const react::ValueRead &values, const Relation &declared_parts,
+                                  std::span<const TermId> inspected, Step now, double hz) {
   auto &models = catalog_state.models;
   auto &parameters = catalog_state.parameters;
   auto &assets = catalog_state.assets;
@@ -78,12 +78,22 @@ ObjectDescription describe_object(Handle h, IdentityRead identity,
                 {"capacity_l", capacity.present ? capacity.value.numeric() * 1000 : 0},
                 {"material", values.terms.rows.at(material).name},
                 {"values", Json::object()}};
-  if (values.density) {
-    const auto density =
-        react::read_intrinsic(values.materials, material, values.terms.rows.at(values.density));
-    if (density.present)
-      measured["mass_kg"] = react::read_mass(asset.volume, density.value.numeric());
+  // A thing's mass is its own plus its declared parts' (S1.3).
+  double mass = 0;
+  bool present = false;
+  std::vector<Handle> rows{h};
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    if (const auto held = react::read(values, rows[i], values.mass_term, now, hz); held.present) {
+      mass += held.value.numeric();
+      present = true;
+    }
+    if (const auto *children = declared_parts.out.get(rows[i].slot()))
+      for (auto child : *children)
+        if (identity.valid(child))
+          rows.push_back(child);
   }
+  if (present)
+    measured["mass_kg"] = mass;
   for (auto term : inspected) {
     auto value = react::read(values, h, term, now, hz);
     if (value.present)
@@ -116,6 +126,10 @@ Json model_metadata(const catalog::Models &models, const catalog::ModelTexts &te
   Json rows = Json::array();
   for (auto id : ids) {
     const auto &model = models.rows.at(id);
+    if (!model.id) {
+      rows.push_back({{"id", id}, {"removed", true}});
+      continue;
+    }
     auto it = texts.rows.find(id);
     rows.push_back({{"id", id},
                     {"asset", model.asset},
@@ -213,8 +227,10 @@ observe::Observer observer(const ObserverBinding &binding, Handle body, Transfor
 
 namespace amber::net::view_detail {
 ObjectDescription describe(const catalog::State &catalog_state, const react::ValueRead &values,
-                           Handle h, Step now, double hz, std::span<const TermId> inspected) {
-  auto result = describe_object(h, values.identity, catalog_state, values, inspected, now, hz);
+                           const Relation &declared_parts, Handle h, Step now, double hz,
+                           std::span<const TermId> inspected) {
+  auto result = describe_object(h, values.identity, catalog_state, values, declared_parts,
+                                inspected, now, hz);
   const auto &texts = catalog_state.authored_text;
   const auto found = texts.by_target.find(h.bits);
   if (found != texts.by_target.end())

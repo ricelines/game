@@ -9,6 +9,7 @@ add_library(amber_net STATIC
   perception_format.cpp
   scene_replication.cpp
   read_actions.cpp
+  read_assets.cpp
   read_events.cpp
   read_inspect.cpp
   read_land.cpp

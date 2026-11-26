@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <set>
 #include <stdexcept>
 
 namespace amber::catalog {
@@ -11,7 +12,90 @@ const Model &model(const Models &models, ModelId id) {
     throw std::invalid_argument("unknown model in definition edit");
   return models.rows[id];
 }
+bool same_defaults(const Model &a, const Model &b, const ModelTexts &texts,
+                   const react::ModelSettings &settings) {
+  const auto text = [&](const Model &m) {
+    auto found = texts.rows.find(m.id);
+    Text result = found == texts.rows.end() ? Text{} : found->second;
+    if (result.name == m.part_name)
+      result.name.clear(); // The placement name lives on the parent.
+    return result;
+  };
+  static const react::Values empty;
+  const auto defaults = [&](ModelId id) -> const react::Values & {
+    auto it = settings.rows.find(id);
+    return it == settings.rows.end() ? empty : it->second;
+  };
+  return a.author == b.author && a.created_s == b.created_s && a.material == b.material &&
+         a.script == b.script && a.group == b.group && a.everyone == b.everyone &&
+         text(a) == text(b) && defaults(a.id) == defaults(b.id);
+}
 } // namespace
+void share_saved_parts(State &catalog, ObjectState &world, react::ModelSettings &settings) {
+  // Reconcile old per-name rows before physics, measurements and triggers are rebuilt.
+  // Work within a single assembly/variant. Other submissions keep their own authorship.
+  std::set<ModelId> variant_owners;
+  for (const auto &block : catalog.parameters.rows)
+    if (block.id)
+      variant_owners.insert(block.model);
+  std::set<ModelId> replaced;
+  auto share = [&](auto &parts) {
+    std::map<Hash, std::vector<ModelId>> distinct;
+    for (auto &[name, id] : parts) {
+      const auto &part = catalog.models.rows.at(id);
+      if (part.part_name.empty() || !part.parts.empty() || variant_owners.contains(id))
+        continue;
+      auto &group = distinct[part.asset];
+      const auto found = std::ranges::find_if(group, [&](ModelId other) {
+        return other == id ||
+               same_defaults(part, catalog.models.rows[other], catalog.model_text, settings);
+      });
+      if (found == group.end())
+        group.push_back(id);
+      else if (id != *found) {
+        replaced.insert(id);
+        id = *found;
+      }
+    }
+  };
+  for (auto &m : catalog.models.rows)
+    share(m.parts);
+  for (auto &b : catalog.parameters.rows)
+    share(b.parts);
+  if (replaced.empty())
+    return;
+  for (std::size_t i = 0; i < world.parts.value.size(); ++i) {
+    const auto slot = world.parts.slot_of[i];
+    const auto &parts = part_models(catalog.models, catalog.parameters, world.objects.model[slot],
+                                    world.objects.params[slot]);
+    for (const auto &part : world.parts.value[i]) {
+      auto &id = world.objects.model[part.object.slot()];
+      if (replaced.contains(id)) {
+        const auto name = parts.find(part.name);
+        if (name != parts.end() &&
+            catalog.models.rows[id].asset == catalog.models.rows[name->second].asset &&
+            same_defaults(catalog.models.rows[id], catalog.models.rows[name->second],
+                          catalog.model_text, settings))
+          id = name->second;
+      }
+    }
+  }
+  for (auto id : world.objects.model)
+    replaced.erase(id);
+  for (const auto &m : catalog.models.rows)
+    for (const auto &[name, id] : m.parts)
+      replaced.erase(id);
+  for (const auto &b : catalog.parameters.rows) {
+    replaced.erase(b.model);
+    for (const auto &[name, id] : b.parts)
+      replaced.erase(id);
+  }
+  for (auto id : replaced) {
+    catalog.models.rows[id] = {};
+    catalog.model_text.rows.erase(id);
+    settings.rows.erase(id);
+  }
+}
 std::vector<RevisedParameter> definition_parameters(const Models &models,
                                                     const ParameterBlocks &parameters,
                                                     const Assets &assets, ModelId target,
@@ -47,7 +131,8 @@ std::vector<RevisedParameter> definition_parameters(const Models &models,
   return result;
 }
 ModelUpdate update_definition(Models &models, ParameterBlocks &parameters, ModelTexts &texts,
-                              const Assets &assets, ModelId target, ModelId proposal) {
+                              const Assets &assets, const react::ModelSettings &settings,
+                              ModelId target, ModelId proposal) {
   const auto mappings = definition_parameters(models, parameters, assets, target, proposal);
   const auto &before = model(models, target);
   const auto &next = model(models, proposal);
@@ -99,6 +184,16 @@ ModelUpdate update_definition(Models &models, ParameterBlocks &parameters, Model
       return found->second;
     const auto &old = model(models, old_id);
     const auto &proposed = model(models, proposed_id);
+    // A revision can turn formerly different leaf meshes into one part.
+    // Preserve any independently edited defaults when that happens.
+    if (old.parts.empty() && proposed.parts.empty()) {
+      if (same_defaults(old, proposed, texts, settings))
+        return proposed_id;
+      for (const auto &[pair, existing] : alias_ids)
+        if (pair.second == proposed_id &&
+            same_defaults(old, model(models, pair.first), texts, settings))
+          return existing;
+    }
     Model changed = old;
     changed.id = static_cast<ModelId>(model_count + aliases.size());
     changed.asset = proposed.asset;
@@ -121,8 +216,12 @@ ModelUpdate update_definition(Models &models, ParameterBlocks &parameters, Model
   }
   for (const auto &alias : aliases) {
     models.rows.push_back(alias.model);
-    if (const auto inherited = texts.rows.find(alias.inherit_from); inherited != texts.rows.end())
-      texts.rows.emplace(alias.model.id, inherited->second);
+    if (const auto inherited = texts.rows.find(alias.inherit_from); inherited != texts.rows.end()) {
+      auto text = inherited->second;
+      if (text.name == models.rows[alias.inherit_from].part_name)
+        text.name = alias.model.part_name;
+      texts.rows.emplace(alias.model.id, std::move(text));
+    }
     result.inherited_settings.emplace_back(alias.model.id, alias.inherit_from);
     result.models.push_back(alias.model.id);
   }

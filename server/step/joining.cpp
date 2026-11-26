@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <set>
 
 namespace amber::step {
@@ -86,6 +87,29 @@ JoinResult create_join(const net::JoinRequest &request, net::Profiles &profiles,
   net::put_profile(profiles, std::move(profile));
   result.objects = std::move(created.objects);
   return result;
+}
+JoinWelcome welcome_join(net::Profile &profile, perm::State &permissions, const react::State &react,
+                         const amber::Settings &settings, const Clock &clock) {
+  // Architects choose what newcomers receive with engine.world_setting.
+  const auto setting = [&](std::string_view name) {
+    const auto term = react.terms.by_name.find(std::string(name));
+    if (term == react.terms.by_name.end())
+      return 0.0;
+    const auto value = react.world_settings.values.find(term->second);
+    return value == react.world_settings.values.end() || !value->second.is_numeric()
+               ? 0.0
+               : value->second.numeric();
+  };
+  JoinWelcome welcome;
+  welcome.architect = setting("base.join_architect") != 0;
+  if (welcome.architect)
+    set_role(profile, permissions, "architect", true, settings, clock);
+  const auto money = std::floor(setting("base.join_money"));
+  if (money >= 1) {
+    welcome.money = static_cast<std::int64_t>(std::min(money, 1.0e18));
+    permissions.ledger.balance[perm::Account::player(profile.id)] = welcome.money;
+  }
+  return welcome;
 }
 react::DeferredEffects activate_join(const catalog::State &catalog, react::State &react,
                                      ObjectState &objects, space::State &space, net::State &net,

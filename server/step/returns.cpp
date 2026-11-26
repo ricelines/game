@@ -3,7 +3,7 @@
 namespace amber::step {
 NativeCompletion return_goods(perm::State &permissions, ObjectState &objects,
                               const DeliveryTargets &delivery, const space::Space &space,
-                              const NativeCall &call, bool forced) {
+                              GroupId public_works_group, const NativeCall &call, bool forced) {
   const auto ids = identity(std::as_const(objects.objects));
   const auto auth = authority(std::as_const(objects.objects));
   const auto parents = amber::parents(std::as_const(objects.objects));
@@ -15,10 +15,11 @@ NativeCompletion return_goods(perm::State &permissions, ObjectState &objects,
                          std::span(item.closure).subspan(1), true)
           .status != space::Status::Ok)
     body = {};
-  const auto returned = perm::return_goods(permissions,
-                                           {commerce_detail::actor(call), item.root, item.parts,
-                                            item.root.plot, body, bool(body), forced},
-                                           call.step);
+  const auto returned =
+      perm::return_goods(permissions,
+                         {commerce_detail::actor(call), item.root, item.parts, item.root.plot, body,
+                          bool(body), forced, public_works_group},
+                         call.step);
   if (!returned) {
     const auto on = "plot:" + std::to_string(item.root.plot);
     if (returned.reason == perm::Reason::NotController)

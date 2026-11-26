@@ -11,6 +11,9 @@ struct PlotChange {
 };
 void plot_changed(NativeCompletion &, std::span<const perm::PlotHolder>, TermId, const NativeCall &,
                   const PlotChange &);
+void refill_pool(NativeCompletion &, ObjectState &, perm::State &, space::State &,
+                 const perm::LandSettings &, TermId, const NativeCall &);
+bool architect(const net::Profiles &, perm::Holder);
 perm::Holder actor(const step::NativeCall &call);
 PlayerId player(const step::NativeCall &call);
 PlayerId player_id(const Json &input, const perm::Players &players);

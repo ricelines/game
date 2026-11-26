@@ -108,9 +108,15 @@ nlohmann::json state_report(const ObjectState &objects, const catalog::State &ca
       if (answer.present && answer.value.is_numeric())
         quantities[values.terms.rows[term].name] = answer.value.numeric();
     }
+    // Model ids can be renumbered by a migration; asset and material say what the object is.
+    const auto model = values.identity.model[slot];
     rows.push_back(
         {{"handle", to_string(h)},
-         {"model", values.identity.model[slot]},
+         {"model", model},
+         {"asset", catalog::resolve_asset(catalog.models, catalog.parameters, model,
+                                          objects.objects.params[slot])
+                       .hash},
+         {"material", values.terms.rows[values.identity.material[slot]].name},
          {"position", {poses.position[slot].x, poses.position[slot].y, poses.position[slot].z}},
          {"values", std::move(quantities)}});
   }

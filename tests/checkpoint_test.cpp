@@ -11,6 +11,9 @@ void round_trip_and_real_vm_continuation() {
   require(step::timers(original.timers).size() == 1 && step::timers(original.timers)[0].due == 41,
           "snapshot fixture includes an actual pending process-threshold timer");
   original.plots.rows[1].kind = perm::PlotKind::Street;
+  const auto stock =
+      perm::add_plot(original.plots, {0, 0, 0, 2, {32, 0, 48, 32}, {}, perm::PlotKind::Lot, true});
+  const auto park = perm::add_plot(original.plots, {0, 0, 0, 2, {48, 0, 64, 32}, {}});
   const auto root_grant = perm::create_root_grant(
       original.grants, original.players,
       {0, perm::Holder::player(1), perm::Scope::account(perm::Account::player(0)), 1, 10, 100, 200},
@@ -26,6 +29,24 @@ void round_trip_and_real_vm_continuation() {
   auto view = snap::parse(bytes, versions);
   Fixture loaded;
   loaded.read(view);
+  require(loaded.plots.rows[stock].auction_pool && !loaded.plots.rows[park].auction_pool,
+          "restored system lots lost their independent auction membership");
+  const auto &solar = loaded.step_state.solar;
+  require(solar.paused && solar.anchor_step == 7 && solar.day_seconds == 900. &&
+              solar.days_at(120, 20.) == .375,
+          "a restored solar clock holds the selected time and day length");
+  // Older snapshots end the time section immediately after the timer wheel.
+  snap::Buffer legacy_timers;
+  snap::Output timer_out{legacy_timers};
+  step::write_timers(timer_out, original.timers);
+  auto legacy_view = view;
+  legacy_view.sections[8].bytes =
+      std::span(legacy_timers).first(timer_out.adapter().writtenBytesCount());
+  Fixture legacy;
+  legacy.step_state.solar.day_seconds = 14400.;
+  legacy.read(legacy_view);
+  require(!legacy.step_state.solar.paused && legacy.step_state.solar.days_at(7200, 1) == .5,
+          "worlds saved before clock controls continue from their original solar phase");
   require(loaded.plots.rows[1].kind == perm::PlotKind::Street &&
               loaded.players.rows[0].grants_given == std::vector<GrantId>{root_grant.grant} &&
               perm::allowance(loaded.grants, root_grant.grant, 12) == 7 &&

@@ -26,7 +26,12 @@ struct Block {
   std::int32_t i, j;
 };
 void survey_block(perm::State &, space::State &, const perm::LandSettings &, Block);
+std::vector<PlotId> survey_layout(perm::State &, space::State &, const perm::LandSettings &,
+                                  const nlohmann::json &);
+std::vector<Handle> assign_surveyed_plots(ObjectState &, const perm::State &, PlotId first);
 void fill_pool(perm::State &, space::State &, const perm::LandSettings &);
+// Reconcile restored land and its contents with the configured Street width.
+bool apply_street_width(ObjectState &, perm::State &, State &, const perm::LandSettings &);
 
 struct InputWork {
   std::uint64_t id = 0;
@@ -89,6 +94,15 @@ struct Clock {
   Monotonic::time_point next_start{};
   std::uint64_t overruns = 0;
 };
+// Days since local noon on the March equinox at the last architect edit.
+struct SolarClock {
+  Step anchor_step = 0;
+  double anchor_days = 0, day_seconds = 0;
+  bool paused = false;
+
+  double days_at(Step step, double hz) const;
+  Step sample_step(Step step, double hz, Step interval) const;
+};
 struct Frame {
   Step step = 0;
   Monotonic::time_point started, handler_deadline, boundary;
@@ -138,6 +152,9 @@ struct NativeCall {
   amber::Origin origin;
   std::optional<InputOrder> order{};
   RunDeadline deadline{};
+  // A handler's call carries what its action's sender still agrees to receive (S4.5).
+  Handle consenting{};
+  std::vector<Acceptance> consent{};
 };
 struct NativeCompletion {
   record::Result result = record::Result::NoEffect;
@@ -152,7 +169,7 @@ struct NativeCompletion {
   std::vector<ModelId> changed_models;
   std::vector<ScriptId> changed_scripts;
   std::vector<TermId> changed_terms, changed_materials;
-  bool world_ambient_changed = false;
+  bool world_ambient_changed = false, world_ground_changed = false;
   std::vector<perm::CustodyChange> custody;
   std::vector<Handle> created_objects, removed_objects, visible_objects, hidden_objects;
   std::vector<lifecycle::Rebinding> rebound_objects;
@@ -162,6 +179,10 @@ struct JoinResult {
   PlayerId player = 0;
   std::string key, refusal;
   std::vector<Handle> objects;
+};
+struct JoinWelcome {
+  bool architect = false;
+  std::int64_t money = 0;
 };
 
 struct DeliveryTargets {
@@ -207,6 +228,7 @@ struct WorkerSettings {
   std::filesystem::path asset_root;
   catalog::RuntimePins pins;
   react::VmSettings limits;
+  float light_site_margin_m = 0;
 };
 struct PreparedModel {
   std::vector<catalog::Asset> assets; // root first, then its real declared parts
@@ -374,6 +396,11 @@ void refresh_material(space::Space &, const GeometryAssets &,
                       const amber::catalog::State &catalog_state, const react::ValueRead &,
                       PhysicsRoles, PhysicsDefaults, std::span<const TermId>,
                       const amber::step::Clock &clock);
+// A body's physical mass follows its held mass whenever that changes (S1.3).
+void refresh_masses(space::Space &, const GeometryAssets &,
+                    const amber::catalog::State &catalog_state, const react::ValueRead &,
+                    PhysicsDefaults, std::span<const FactKey> changed,
+                    const amber::step::Clock &clock);
 
 struct PhysicalRelationTerms {
   TermId contains, supports, attached_to, in_zone;
@@ -384,9 +411,11 @@ struct PhysicalEventTerms {
   TermId contact;
   PhysicalRelationTerms relations;
 };
-void publish_physical(amber::step::State &step_state, record::Journal &, const PhysicalEventTerms &,
-                      std::size_t event_limit, const space::StepResult &,
-                      const amber::step::Clock &clock);
+// Contacts and relation changes are queued only for objects a script would handle them on.
+void publish_physical(amber::step::State &step_state, record::Journal &,
+                      const react::State &react_state, const react::ValueRead &,
+                      const catalog::Scripts &, const PhysicalEventTerms &, std::size_t event_limit,
+                      const space::StepResult &, const amber::step::Clock &clock);
 const amber::Origin &move_origin(const Intents &, Handle);
 void finish_motion(State &, std::span<const space::IntentProgress>);
 
@@ -406,7 +435,8 @@ step::NativeCompletion release_action(amber::ObjectState &objects_state,
                                       const step::NativeCall &call);
 step::NativeCompletion impulse_action(space::Space &world, IdentityRead identity,
                                       const step::NativeCall &call);
-step::NativeCompletion transfer_action(amber::react::State &react_state,
+step::NativeCompletion transfer_action(const amber::catalog::State &catalog_state,
+                                       amber::react::State &react_state,
                                        const amber::ObjectState &objects_state,
                                        const amber::perm::State &perm_state,
                                        const step::NativeCall &call);
@@ -426,7 +456,8 @@ struct CommerceDeclarations {
   TermId notify = 0, pay = 0, balance = 0, inventory = 0, give = 0, offer = 0, offers = 0,
          accept = 0, cancel_offer = 0, trade_open = 0, trade_change = 0, trade_confirm = 0,
          trade_cancel = 0, place_existing = 0, offer_plot = 0, set_offer_price = 0,
-         return_goods = 0, abandon_plot = 0, split_plot = 0, join_plots = 0;
+         return_goods = 0, abandon_plot = 0, dedicate_plot = 0, split_plot = 0, join_plots = 0,
+         survey = 0;
 };
 CommerceDeclarations declare_commerce(react::Terms &, react::NativeActions &);
 struct OfferExpired {
@@ -460,7 +491,7 @@ step::NativeCompletion give(amber::perm::State &perm_state, amber::ObjectState &
                             std::size_t mailbox_max, const step::NativeCall &call);
 step::NativeCompletion offer(amber::perm::State &perm_state, amber::ObjectState &objects_state,
                              const space::Space &space, const step::NativeCall &call);
-step::NativeCompletion offer_plot(perm::State &, const NativeCall &);
+step::NativeCompletion offer_plot(perm::State &, const NativeCall &, bool architect);
 step::NativeCompletion set_offer_price(perm::Offers &, const NativeCall &);
 step::NativeCompletion offers(const perm::Offers &offers, const perm::Players &players,
                               IdentityRead identity, AuthorityRead authority,
@@ -468,10 +499,10 @@ step::NativeCompletion offers(const perm::Offers &offers, const perm::Players &p
 step::NativeCompletion accept(amber::perm::State &perm_state, amber::ObjectState &objects_state,
                               space::State &space_state, const DeliveryTargets &delivery,
                               const amber::Settings &settings, const step::NativeCall &call,
-                              TermId plot_changed);
+                              TermId plot_changed, const net::Profiles &);
 step::NativeCompletion cancel_offer(amber::perm::State &perm_state,
-                                    amber::ObjectState &objects_state,
-                                    const step::NativeCall &call);
+                                    amber::ObjectState &objects_state, const step::NativeCall &call,
+                                    bool architect);
 step::NativeCompletion trade_open(perm::Trades &trades, const perm::Players &players,
                                   IdentityRead identity, const DeliveryTargets &delivery,
                                   const step::NativeCall &call);
@@ -780,6 +811,9 @@ revise_model(amber::ObjectState &objects_state, amber::catalog::State &catalog_s
              amber::react::State &react_state, catalog::MeasurementBindings measurement_roles,
              const GeometryAssets &geometry, amber::space::State &space_state,
              amber::perm::State &perm_state, PhysicsDefaults defaults, const NativeCall &call);
+void declare_model_removal(react::Terms &, react::NativeActions &);
+NativeCompletion remove_models(const Objects &, catalog::State &, react::State &, ModelId newcomer,
+                               const NativeCall &);
 TermId declare_model_edit(react::Terms &, react::NativeActions &);
 // Direct lifecycle domain operations; callers compose existing owner functions in order.
 void retire_commerce(amber::perm::State &perm_state, amber::ObjectState &objects_state,
@@ -794,10 +828,18 @@ void refresh_object_plots(const space::State &, const ObjectState &, react::Stat
                           const catalog::State &, const Clock &, const amber::Origin &,
                           NativeCompletion &);
 
+void declare_solar_clock(react::Terms &, react::NativeActions &);
+NativeCompletion set_solar_clock(SolarClock &, const NativeCall &, bool architect);
+Vec3 solar_direction(double elapsed_days, double latitude_degrees);
+void update_sun(react::State &, const react::ValueRead &, const Clock &, Vec3 direction,
+                react::DeferredEffects &, bool initializing = false);
 double outdoor_lux(const react::State &);
+ModelId ground_model(const react::State &);
+// The world facts every viewer draws: outdoor ambient light and the terrain's surface.
+nlohmann::json world_view(const react::State &, const catalog::State &);
 void publish_catalog_changes(net::Sessions &, const catalog::Models &, const catalog::ModelTexts &,
                              const react::Terms &, const react::Materials &,
-                             net::MaterialAppearanceRoles, double world_ambient_lux,
+                             net::MaterialAppearanceRoles, const nlohmann::json &world,
                              NativeCompletion &);
 void publish_object_changes(net::Sessions &, IdentityRead, AuthorityRead, ParentRead,
                             const catalog::State &, std::span<const Handle> changed);
@@ -844,7 +886,8 @@ std::vector<PreparedSeedScript> prepare_scripts(const Json &, const react::Terms
 void install_scripts(std::vector<PreparedSeedScript>, catalog::Scripts &, react::Vm &, Symbols &,
                      std::span<const SeedRuleApproval>);
 std::vector<catalog::Asset> prepare_assets(const Json &, const std::filesystem::path &,
-                                           const catalog::RuntimePins &, const react::Terms &);
+                                           const catalog::RuntimePins &, const react::Terms &,
+                                           float light_site_margin_m = 0);
 void import_assets(std::vector<catalog::Asset>, catalog::Assets &);
 void install_models(const Json &, const catalog::Assets &, const catalog::Scripts &,
                     const react::Terms &, catalog::Models &, catalog::ModelTexts &,
@@ -896,6 +939,9 @@ struct RunOptions {
   bool network = true, realtime = true;
 };
 int run(const RunOptions &, const volatile std::sig_atomic_t &);
+// Print the assemblies and parameter variants the newest snapshot names, so
+// content.migrate can rebake them before a restore under a new bake version.
+int list_assets(const RunOptions &);
 
 EventPayload decode_arguments(const react::Term &, const nlohmann::json &, Handle);
 std::variant<NativeCall, InputReply> parse_action_input(const Input &, const react::Terms &,
@@ -927,6 +973,9 @@ NativeCompletion remove_instance(const lifecycle::Parts &, const react::ValueRea
 void install_declared_attachments(amber::ObjectState &objects_state,
                                   amber::space::State &space_state,
                                   std::span<const Handle> objects);
+NativeCompletion dedicate_plot(perm::State &, ObjectState &, space::State &,
+                               const perm::LandSettings &, const NativeCall &, TermId plot_changed,
+                               bool architect);
 NativeCompletion abandon_plot(perm::State &, ObjectState &, const DeliveryTargets &,
                               const space::Space &, const perm::LandSettings &, const NativeCall &,
                               TermId plot_changed);
@@ -934,8 +983,12 @@ NativeCompletion split_plot(perm::State &, ObjectState &, const perm::LandSettin
                             const NativeCall &, TermId plot_changed);
 NativeCompletion join_plots(perm::State &, ObjectState &, const perm::LandSettings &,
                             const NativeCall &, TermId plot_changed);
+NativeCompletion survey_land(perm::State &, ObjectState &, space::State &,
+                             const perm::LandSettings &, const NativeCall &, TermId plot_changed,
+                             bool architect);
 step::NativeCompletion return_goods(perm::State &, ObjectState &, const DeliveryTargets &,
-                                    const space::Space &, const NativeCall &, bool forced = false);
+                                    const space::Space &, GroupId public_works_group,
+                                    const NativeCall &, bool forced = false);
 
 struct State {
   WorkQueues queues;
@@ -944,6 +997,7 @@ struct State {
   Inputs inputs;
   std::vector<IntentEnding> intent_endings;
   Clock clock;
+  SolarClock solar;
   GeometryAssets geometry;
   DeliveryTargets delivery;
   IlluminationSources illumination_sources;

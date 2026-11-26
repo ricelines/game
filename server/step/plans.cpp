@@ -76,6 +76,7 @@ plan_action(const react::Triggers &triggers, const react::ValueRead &values,
     input.action_caller = request.caller;
     input.action_body = body;
     input.action_target = request.target;
+    input.accept = request.accept;
     plans.push_back({handler, std::move(input)});
   }
   return plans;

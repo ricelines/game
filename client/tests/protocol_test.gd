@@ -10,12 +10,33 @@ var failures = 0
 func _initialize() -> void:
 	var world = load("res://world_view.gd").new()
 	world.add_terrain({"t": "terrain", "tile_m": 256, "tiles": [[0, 0], [-1, 0]]})
+	var ground = world._terrain_node
 	world.add_terrain({"t": "terrain", "tile_m": 256, "tiles": [[0, 0]]})
-	check(world.terrain_tiles.size() == 2, "terrain messages add each tile once")
+	check(world._terrain_node == ground, "terrain messages reuse the continuous ground surface")
 	check(
-		world.terrain_tiles[Vector2i(-1, 0)].position == Vector3(-128, 0, -128),
-		"terrain coordinates"
+		is_equal_approx(world._terrain_node.position.y, -0.02),
+		"terrain coordinates, drawn just below a floor set flush with the ground"
 	)
+	world.surveying = true
+	world.set_plots(
+		[
+			{"plot": 4, "bounds": [8, 24, 24, 56]},
+			{"plot": 13, "kind": "alley", "owner": "p:0", "bounds": [-12, -44, 20, -24]},
+			{
+				"plot": 8,
+				"kind": "lot",
+				"owner": "p:0",
+				"build_open": true,
+				"bounds": [-24, 160, 24, 192]
+			}
+		]
+	)
+	check(
+		world._plot_labels[0].text == "PLOT 4\nX 8 … 24\nY 24 … 56",
+		"survey uses world-coordinate bounds"
+	)
+	check(world._plot_labels[1].text == "PUBLIC 13", "public land is labeled in the survey")
+	check(world._plot_labels[2].text == "SANDBOX 8", "public build land is labeled as a sandbox")
 	world.free()
 	var decoder = Decoder.new()
 	data = PackedByteArray()
@@ -46,7 +67,13 @@ func _initialize() -> void:
 	variable(-1)
 	u8(1)
 	u16(209)
-	f32(8.5)
+	u8(1 | 2)
+	f32(0.5)
+	f32(2.0)
+	u32(100)
+	f32(2.0)
+	f32(0.0)
+	f32(1.5)
 	u8(9)
 	check(decoder.decode(data), decoder.error)
 	check(
@@ -54,6 +81,18 @@ func _initialize() -> void:
 		"delta baseline"
 	)
 	check(not decoder.entities["o:19.2"].states.has(117), "states replace full map")
+	var regrowing = decoder.entities["o:19.2"].states[209]
+	check(
+		is_equal_approx(regrowing.measured, 2.0) and Decoder.running(regrowing),
+		"a process arrives with its parameters and measured value"
+	)
+	check(
+		is_equal_approx(decoder.state_at(regrowing, 110.0), 1.5),
+		"a process is evaluated at the drawn step and held at its bound"
+	)
+	check(
+		is_equal_approx(decoder.state_at(regrowing, 105.0), 1.0), "a process runs between messages"
+	)
 	check(decoder.entities["o:19.2"].flags == 9, "flags")
 	# A removed local ID is immediately reused by an addition.
 	data = PackedByteArray()
@@ -89,7 +128,10 @@ func _initialize() -> void:
 		decoder.entities["o:20.1"].position.is_equal_approx(Vector3(64, -32, 0)), "global absolute"
 	)
 	var identity = Decoder.unpack_rotation(3 | (512 << 2) | (512 << 12) | (512 << 22))
-	check(absf(identity.dot(Quaternion.IDENTITY)) > 0.99999, "smallest three identity")
+	check(identity == Quaternion.IDENTITY, "level geometry keeps an exactly zero rotation")
+	check(
+		identity * Vector3(1000, 0, 0) == Vector3(1000, 0, 0), "kilometre continuation stays level"
+	)
 	var rotated = Quaternion(Vector3.UP, 0.7)
 	var converted = Decoder.rotation_to_view(rotated)
 	check(converted.is_normalized(), "quaternion conversion")
@@ -164,7 +206,47 @@ func _initialize() -> void:
 		),
 		"face-motion sampling skips unused rotation without changing position"
 	)
+	# A reconnect keeps drawn objects until the new stream's keyframes replace them.
+	var resumed = Decoder.new()
+	var removed = []
+	resumed.entity_removed.connect(func(handle): removed.append(handle))
+	for x in [0, 1]:
+		keyframe(x, 500, 30 + x, Vector3i(100, 0, 0))
+		check(resumed.decode(data), resumed.error)
+	resumed.resync()
+	keyframe(0, 40, 30, Vector3i(200, 0, 0))
+	check(resumed.decode(data), resumed.error)
+	resumed.finish_batch()
+	check(
+		removed.is_empty() and resumed.entities.has("o:31.1"),
+		"a reconnect keeps unconfirmed objects through the first keyframe step"
+	)
+	data = PackedByteArray()
+	u8(2)
+	i16(0)
+	i16(0)
+	u32(41)
+	u16(0)
+	u16(0)
+	u16(0)
+	check(resumed.decode(data), resumed.error)
+	resumed.finish_batch()
+	check(
+		removed == ["o:31.1"] and resumed.entities.has("o:30.1"),
+		"cells the new stream did not keyframe leave once a later step arrives"
+	)
+	check(resumed.newest_step == 41, "steps restart with the new stream")
 	print("S6 decoder fixtures: %d checks passed" % checks)
+
+
+func keyframe(x: int, step: int, slot: int, cm: Vector3i) -> void:
+	data = PackedByteArray()
+	u8(1)
+	i16(x)
+	i16(0)
+	u32(step)
+	u16(1)
+	entity(1, slot, 1, cm, {})
 	quit(0 if failures == 0 else 1)
 
 
@@ -238,4 +320,5 @@ func entity(local: int, slot: int, generation: int, cm: Vector3i, states: Dictio
 	u8(states.size())
 	for term in states:
 		u16(term)
+		u8(0)
 		f32(states[term])

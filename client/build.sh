@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p client/dist
-.tools/bin/godot --headless --path client --export-release Web "$PWD/client/dist/index.html"
-python3 - <<'PY'
-import gzip
-from pathlib import Path
-for artifact in Path('client/dist').iterdir():
-    if artifact.suffix in {'.wasm', '.pck', '.js'}:
-        artifact.with_name(artifact.name + '.gz').write_bytes(gzip.compress(artifact.read_bytes(), compresslevel=6, mtime=0))
-PY
+# The page starts the threaded engine where the browser allows it, else the single-threaded one.
+rm -rf .cache/client/export
+mkdir -p client/dist .cache/client/export/threads .cache/client/export/single
+.tools/bin/godot --headless --path client --export-release Web \
+  "$PWD/.cache/client/export/threads/index.html"
+.tools/bin/godot --headless --path client --export-release "Web single-threaded" \
+  "$PWD/.cache/client/export/single/index.html"
+python3 client/package_web.py

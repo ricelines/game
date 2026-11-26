@@ -82,8 +82,12 @@ void resolve_manifest_terms(Asset &asset, const react::Terms &terms) {
       const auto property = binding.at("property").get<std::string>();
       if (property != "color" && property != "emission" && property != "opacity" &&
           property != "visibility" && property != "animation_weight" &&
-          property != "animation_rate")
+          property != "animation_rate" && property != "height")
         throw std::runtime_error("unknown render binding property");
+      // A relative value is a share of the term's measured value (S8.2).
+      if (binding.value("relative", false) &&
+          !react::measured_default(terms.rows[named(terms, binding.at("term"))]))
+        throw std::runtime_error("a relative binding needs a term with a measured default");
     }
   if (bindings.contains("light")) {
     const auto &light = bindings["light"];
@@ -164,11 +168,9 @@ ModelRegistration submit_model(Models &models, ModelTexts &texts, react::ModelSe
     TermId material;
     ScriptId script;
     Text text;
-    std::string name;
   };
   std::vector<Pending> pending;
-  auto defaults = [&](const Asset &asset, TermId material, ScriptId script, Text text,
-                      std::string name) {
+  auto defaults = [&](const Asset &asset, TermId material, ScriptId script, Text text) {
     if (!material)
       material = named(terms, asset.manifest.at("default_material"));
     if (terms.rows.at(material).kind != react::Kind::Material)
@@ -180,22 +182,27 @@ ModelRegistration submit_model(Models &models, ModelTexts &texts, react::ModelSe
     if (script && (scripts.rows[script].declaration.kind == react::ScriptDeclaration::Kind::Rule ||
                    scripts.rows[script].declaration.kind == react::ScriptDeclaration::Kind::World))
       throw std::runtime_error("a world script or rule is not a model script");
-    pending.push_back({&asset, material, script, std::move(text), std::move(name)});
+    pending.push_back({&asset, material, script, std::move(text)});
   };
-  defaults(root, submission.material, submission.script, submission.text, {});
+  defaults(root, submission.material, submission.script, submission.text);
+  ModelRegistration result;
+  result.root = static_cast<ModelId>(models.rows.size());
+  std::map<Hash, ModelId> child_models;
   for (const auto &[name, part] : root.manifest.at("parts").items()) {
     const auto &asset = assets.rows.at(part.at("asset").get<std::string>());
-    if (asset.parent_asset != root.hash || asset.part_name != name)
+    // Identical parts share one asset, named after the first of them.
+    if (asset.parent_asset != root.hash)
       throw std::runtime_error("child asset identity does not match parent");
-    defaults(asset, 0, 0, Text{name, "Part of " + submission.text.name, {}}, name);
+    const auto [child, fresh] = child_models.try_emplace(asset.hash, result.root + pending.size());
+    if (fresh)
+      defaults(asset, 0, 0, Text{asset.part_name, "Part of " + submission.text.name, {}});
+    result.parts.emplace(name, child->second);
   }
   for (const auto &[id, value] : submission.settings) {
     (void)value;
     if (!id || id >= terms.rows.size() || terms.rows[id].source != react::Source::Setting)
       throw std::runtime_error("model default is not a setting");
   }
-  ModelRegistration result;
-  result.root = static_cast<ModelId>(models.rows.size());
   for (auto &entry : pending) {
     const auto id = static_cast<ModelId>(models.rows.size());
     models.rows.push_back({id,
@@ -209,8 +216,6 @@ ModelRegistration submit_model(Models &models, ModelTexts &texts, react::ModelSe
                            entry.script,
                            {}});
     texts.rows.emplace(id, std::move(entry.text));
-    if (!entry.name.empty())
-      result.parts[entry.name] = id;
   }
   models.rows[result.root].parts = result.parts;
   project_settings(settings, terms, result.root, submission.settings);
@@ -236,7 +241,7 @@ std::uint32_t add_variant(State &family, const State &catalog_state, react::Mode
   // Preflight all child references/defaults before allocating any model identity.
   for (const auto &[name, part] : asset.manifest.at("parts").items()) {
     const auto &child = assets.rows.at(part.at("asset").get<std::string>());
-    if (child.parent_asset != asset.hash || child.part_name != name)
+    if (child.parent_asset != asset.hash)
       throw std::runtime_error("variant part identity mismatch");
     const auto material = named(terms, child.manifest.at("default_material"));
     if (terms.rows[material].kind != react::Kind::Material)
@@ -245,13 +250,20 @@ std::uint32_t add_variant(State &family, const State &catalog_state, react::Mode
   }
   const auto parent_name = texts.rows.at(model).name;
   std::map<std::string, ModelId> children;
+  std::map<Hash, ModelId> child_models;
   for (const auto &[name, part] : asset.manifest.at("parts").items()) {
+    const auto &geometry = assets.rows.at(part.at("asset").get<std::string>());
+    if (const auto existing = child_models.find(geometry.hash); existing != child_models.end()) {
+      children[name] = existing->second;
+      continue;
+    }
     ModelSubmission child;
-    child.asset = part.at("asset");
+    child.asset = geometry.hash;
     child.author = source.author;
     child.created_s = source.created_s;
-    child.text = {name, "Part of " + parent_name, {}};
+    child.text = {geometry.part_name, "Part of " + parent_name, {}};
     children[name] = submit_model(models, texts, settings, assets, scripts, terms, child).root;
+    child_models[geometry.hash] = children[name];
   }
   const auto id = static_cast<std::uint32_t>(blocks.rows.size());
   blocks.rows.push_back({id, model, std::move(hash), std::move(canonical), std::move(children)});

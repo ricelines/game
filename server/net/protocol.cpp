@@ -188,6 +188,8 @@ Parsed parse(std::string_view text) {
       return ControlKind::Debug;
     if (operation == "view")
       return ControlKind::View;
+    if (operation == "assets")
+      return ControlKind::Assets;
     return std::nullopt;
   }();
   if (!kind) {
@@ -225,6 +227,8 @@ std::string_view operation_name(ControlKind kind) {
     return "debug";
   case ControlKind::View:
     return "view";
+  case ControlKind::Assets:
+    return "assets";
   }
   throw std::logic_error("invalid control kind");
 }
@@ -248,8 +252,9 @@ std::string validate_actions(const Json &row) {
                 string(row, "name"), number(row, "page", 0), number(row, "events_limit", 1)});
 }
 std::string validate_do(const Json &row) {
-  return first({fields(row, {"action"}, {"target", "args", "events_limit"}), string(row, "action"),
-                string(row, "target"), object(row, "args"), number(row, "events_limit", 1)});
+  return first({fields(row, {"action"}, {"target", "args", "accept", "events_limit"}),
+                string(row, "action"), string(row, "target"), object(row, "args"),
+                object(row, "accept"), number(row, "events_limit", 1)});
 }
 std::string validate_cancel(const Json &row) {
   return first({fields(row, {}, {"events_limit"}), number(row, "events_limit", 1)});
@@ -321,5 +326,22 @@ std::string validate_debug(const Json &row) {
                                            row["radius"].get<double>() < 0)
                     ? "radius must be a nonnegative finite number"
                     : ""});
+}
+std::string validate_assets(const Json &row) {
+  const auto error = fields(row, {"hashes"});
+  if (!error.empty())
+    return error;
+  const auto &hashes = row["hashes"];
+  if (!hashes.is_array() || hashes.empty() ||
+      !std::all_of(hashes.begin(), hashes.end(), [](const Json &value) {
+        if (!value.is_string())
+          return false;
+        const auto &hash = value.get_ref<const std::string &>();
+        return hash.size() == 64 && std::all_of(hash.begin(), hash.end(), [](char c) {
+                 return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+               });
+      }))
+    return "hashes must be a nonempty array of SHA256 hex strings";
+  return {};
 }
 } // namespace amber::net

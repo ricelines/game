@@ -1,6 +1,17 @@
 #include "action_private.hpp"
 #include "catalog/catalog.hpp"
 namespace amber::step {
+namespace {
+// A consented transfer reports what it received under the sender's consent.
+void spend_consent(std::vector<Acceptance> &accept, const nlohmann::json &reply) {
+  if (!reply.contains("accepted"))
+    return;
+  const auto term = reply.at("accepted").at("term").get<TermId>();
+  for (auto &row : accept)
+    if (row.term == term)
+      row.amount = std::max(0., row.amount - reply.at("accepted").at("amount").get<double>());
+}
+} // namespace
 ExecutionFrame *advance_execution(std::deque<ExecutionFrame> &execution, react::State &react_state,
                                   const ObjectState &objects_state,
                                   const catalog::State &catalog_state, record::Journal &journal) {
@@ -50,6 +61,7 @@ return_action(std::deque<ExecutionFrame> &execution, react::Vm &vm, IdentityRead
       if (auto *parent = std::get_if<ActionRun>(&execution[execution.size() - 2]))
         parent->created.insert(parent->created.end(), created.begin(), created.end());
     react::refresh_parts(handler.invocation, identity, declared_parts);
+    spend_consent(handler.invocation.accept, outcome.reply);
     handler.completed.outcome = react::resume_handler(vm, handler.invocation, outcome.reply);
   }
   return {};
@@ -67,13 +79,16 @@ std::optional<NativeCall> finish_handler_segment(std::deque<ExecutionFrame> &exe
     publish_effects(std::move(prefix), handler.completed.origin, now, queues, timers, journal,
                     event_limit);
     auto yielded = std::move(*handler.completed.outcome.action);
-    return NativeCall{std::move(yielded.request),
-                      std::move(yielded.arguments),
-                      {},
-                      now,
-                      hz,
-                      handler.completed.origin,
-                      {}};
+    NativeCall call{std::move(yielded.request),
+                    std::move(yielded.arguments),
+                    {},
+                    now,
+                    hz,
+                    handler.completed.origin,
+                    {}};
+    call.consenting = handler.invocation.sender;
+    call.consent = handler.invocation.accept;
+    return call;
   }
   if (execution.size() > 1)
     if (auto *action = std::get_if<ActionRun>(&execution[execution.size() - 2]))

@@ -139,6 +139,10 @@ struct PlotSettings {
 
 struct WorldSettings {
   Values values;
+  // Derived from the solar clock. Axes are east, north, up.
+  Vec3 sun_direction{0, 0, 1};
+  TermId daylight_term = 0;
+  Value effective(TermId term, const Value &authored) const;
 };
 
 struct Contribution {
@@ -199,7 +203,7 @@ struct ValueRead {
   const SharedColumns &shared;
   const RelationsRead &relations;
   const RuntimeMeasurements &runtime;
-  TermId density = 0, capacity_term = 0;
+  TermId density = 0, capacity_term = 0, mass_term = 0;
 };
 
 struct HandlerRef {
@@ -383,6 +387,8 @@ struct Invocation {
   // Descriptive action identity; it never confers permission on the script.
   std::optional<Caller> action_caller;
   Handle action_body, action_target;
+  // What the sender still agrees to receive; the only consent a handler gets from it.
+  std::vector<Acceptance> accept;
   amber::Origin origin;
   ScriptState *state = nullptr;
   std::uint64_t *random = nullptr;
@@ -417,6 +423,7 @@ struct InvocationInput {
   std::vector<Handle> acquired;
   std::optional<Caller> action_caller;
   Handle action_body, action_target;
+  std::vector<Acceptance> accept{};
   RunDeadline deadline{};
   std::shared_ptr<WatchRun> watch;
 };
@@ -484,9 +491,18 @@ using ObjectSelection = std::optional<std::span<const Handle>>;
 enum class RuleMode { Validated, Enable, Disable };
 
 enum class MechanicAction { Grasp, Release, Attach, Impulse, Transfer };
-enum class ConstructionAction { Create, Destroy, Reconfigure, ReviseModel, PlaceExisting };
+enum class ConstructionAction {
+  Create,
+  Destroy,
+  Reconfigure,
+  ReviseModel,
+  PlaceExisting,
+  RemoveModels
+};
 enum class ExchangeAction {
+  Survey,
   AbandonPlot,
+  DedicatePlot,
   SplitPlot,
   JoinPlots,
   ReturnGoods,
@@ -519,11 +535,12 @@ enum class PermissionAction {
 enum class ScriptAction { Install, Uninstall, ModelScript };
 enum class WritingAction { EditText, ModelText, EditDetail };
 enum class ValueAction { SetSetting, ModelSetting, WorldSetting, PatchState, Relate };
+enum class SolarAction { SetTime };
 enum class RegistryAction { DefineTerm, DefineMaterial };
 enum class ElaborationAction { RequestModel, Requests, Claim, Answer, Refuse, RuleActivation };
 using NativeOperation =
     std::variant<MechanicAction, ConstructionAction, ExchangeAction, PermissionAction, ScriptAction,
-                 ValueAction, WritingAction, RegistryAction, ElaborationAction>;
+                 ValueAction, WritingAction, RegistryAction, ElaborationAction, SolarAction>;
 struct NativeDeclaration {
   TermId action = 0;
   std::string right;
@@ -566,6 +583,11 @@ Answer read_setting(const InstanceSettings &, const ModelSettings &, const PlotS
 Handle shared_subject(const SharedColumns &, const RelationsRead &, Handle, const Term &);
 Answer read_shared(const SharedColumns &, const RelationsRead &, Handle, const Term &);
 Answer read_runtime_measurement(const RuntimeMeasurements &, FactKey);
+Answer read_measured(const ValueRead &, Handle, const Term &);
+// A state term with a measurement role reads its measured value until it holds its own (S1.3).
+bool measured_default(const Term &);
+// Writes the measured value as the held one so a rate or transfer starts from it.
+bool hold_measured(amber::react::State &react_state, const ValueRead &, const Term &, Handle);
 Answer read(const ValueRead &, Handle, TermId, Step, double hz);
 
 std::vector<HandlerRef> dispatch(const Triggers &, const ValueRead &, Handle receiver,
@@ -680,6 +702,9 @@ RuleChange set_rule_enabled(RuleVersions &, RuleKey, bool);
 std::vector<RuleVersion> latest_rules(const RuleVersions &);
 void project_rules(Triggers &, const RuleVersions &);
 std::vector<ScriptId> rule_scripts(const Triggers &, const ValueRead &, Handle, Step, double hz);
+// The actions that rules applying to this object declare (S4.5).
+std::vector<TermId> rule_actions(const Triggers &, const catalog::Scripts &, const ValueRead &,
+                                 Handle, Step, double hz);
 std::vector<BackgroundItem> catch_up(const ValueRead &, const catalog::Scripts &,
                                      const RuleVersion &, const amber::Origin &);
 bool catch_up_valid(const BackgroundItem &, const Triggers &, const catalog::Scripts &,

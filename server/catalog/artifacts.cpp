@@ -1,6 +1,7 @@
 #include "catalog.hpp"
 
 #include <fstream>
+#include <iostream>
 #include <stdexcept>
 
 namespace amber::catalog {
@@ -122,16 +123,93 @@ void restore_scripts(Scripts &scripts, react::Vm &vm, react::RuleVersions &rules
     write_script(destination_root / prepared.hash, prepared);
   }
 }
-void restore_assets(Assets &assets, const Models &models, const ParameterBlocks &parameters,
+void restore_assets(State &catalog, ObjectState &world, react::ModelSettings &settings,
                     const react::Terms &terms, const RuntimePins &pins,
-                    const std::filesystem::path &root) {
+                    const std::filesystem::path &root, float light_site_margin_m) {
+  auto &assets = catalog.assets;
+  auto &models = catalog.models;
+  auto &parameters = catalog.parameters;
   const auto load = [&](const Hash &hash, const std::string &canonical) {
     if (assets.rows.contains(hash))
       return;
-    auto prepared = read_asset(root, hash, canonical, pins);
+    auto prepared = read_asset(root, hash, canonical, pins, light_site_margin_m);
     resolve_manifest_terms(prepared, terms);
     import_asset(assets, std::move(prepared));
   };
+  // A world saved under an older bake moves to the rebake of each assembly
+  // (content.migrate makes them) and to that rebake's parts, name by name.
+  // A later bake may split a shape previously shared by several placement names.
+  // Keep attributed model defaults when the same saved model needs two new meshes.
+  std::map<ModelId, std::map<Hash, ModelId>> replacements;
+  std::map<ModelId, Hash> updated_assets;
+  std::vector<Model> extra;
+  std::map<ModelId, ModelId> split_from;
+  const auto migrate = [&](Hash &asset, const std::string &canonical,
+                           std::map<std::string, ModelId> &parts) {
+    auto current = current_bake(root, asset, canonical, pins);
+    if (current != asset && !std::filesystem::exists(root / current / "manifest.json")) {
+      // content.migrate reports a source that no longer bakes; it keeps its old asset.
+      std::cerr << "asset " << asset << " keeps its old bake; no rebake for " << pins.bake << '\n';
+      current = asset;
+    }
+    load(current, canonical);
+    const auto &rebaked = assets.rows.at(current).manifest.at("parts");
+    for (auto &[name, id] : parts) {
+      if (current != asset && !rebaked.contains(name))
+        throw std::runtime_error("rebake of " + asset + " lost part " + name);
+      const Hash hash =
+          current == asset ? models.rows.at(id).asset : rebaked.at(name).at("asset").get<Hash>();
+      auto &targets = replacements[id];
+      if (targets.empty()) {
+        targets[hash] = id;
+        if (models.rows.at(id).asset != hash)
+          updated_assets[id] = hash;
+      } else if (const auto found = targets.find(hash); found != targets.end())
+        id = found->second;
+      else {
+        Model copy = models.rows.at(id);
+        copy.id = static_cast<ModelId>(models.rows.size() + extra.size());
+        copy.asset = hash;
+        split_from.emplace(copy.id, id);
+        targets[hash] = copy.id;
+        id = copy.id;
+        extra.push_back(std::move(copy));
+      }
+    }
+    asset = current;
+  };
+  for (auto &model : models.rows)
+    if (model.id && model.part_name.empty())
+      migrate(model.asset, model.canonical_params, model.parts);
+  for (auto &block : parameters.rows)
+    if (block.id)
+      migrate(block.asset, block.canonical_params, block.parts);
+  for (auto &[id, hash] : updated_assets)
+    models.rows[id].asset = std::move(hash);
+  for (auto &copy : extra) {
+    const auto original = split_from.at(copy.id);
+    if (const auto it = catalog.model_text.rows.find(original); it != catalog.model_text.rows.end())
+      catalog.model_text.rows.emplace(copy.id, it->second);
+    if (const auto it = settings.rows.find(original); it != settings.rows.end())
+      settings.rows.emplace(copy.id, it->second);
+    models.rows.push_back(std::move(copy));
+  }
+  if (!split_from.empty()) {
+    for (std::size_t i = 0; i < world.parts.value.size(); ++i) {
+      const auto slot = world.parts.slot_of[i];
+      const auto &parts =
+          part_models(models, parameters, world.objects.model[slot], world.objects.params[slot]);
+      for (const auto &placement : world.parts.value[i]) {
+        const auto role = parts.find(placement.name);
+        if (role == parts.end())
+          continue;
+        const auto split = split_from.find(role->second);
+        auto &bound = world.objects.model[placement.object.slot()];
+        if (split != split_from.end() && split->second == bound)
+          bound = role->second;
+      }
+    }
+  }
   for (const auto &model : models.rows)
     if (model.id)
       load(model.asset, model.canonical_params);

@@ -3,13 +3,13 @@
 #include "view_private.hpp"
 
 namespace amber::net {
-std::vector<TermId> object_action_ids(const catalog::Models &models,
-                                      const catalog::Scripts &scripts,
-                                      const react::InstanceScripts &instances,
-                                      const react::ValueRead &values, Handle object) {
-  std::vector<TermId> result;
-  for (const auto id : react::installed_scripts(models, instances, values.identity, object)) {
-    const auto &script = scripts.rows.at(id);
+std::vector<TermId> object_action_ids(const catalog::State &catalog, const react::State &react,
+                                      const react::ValueRead &values, Handle object, Step now,
+                                      double hz) {
+  auto result = react::rule_actions(react.triggers, catalog.scripts, values, object, now, hz);
+  for (const auto id :
+       react::installed_scripts(catalog.models, react.installations, values.identity, object)) {
+    const auto &script = catalog.scripts.rows.at(id);
     if (!script.declaration.active)
       continue;
     for (const auto &action : script.declaration.actions)
@@ -33,14 +33,12 @@ std::vector<TermId> player_action_ids(const react::NativeActions &native,
   });
   return result;
 }
-std::vector<std::string> object_actions(const catalog::Models &models,
-                                        const catalog::Scripts &scripts,
-                                        const react::InstanceScripts &instances,
-                                        const react::NativeActions &native,
-                                        const react::ValueRead &values, Handle object) {
+std::vector<std::string> object_actions(const catalog::State &catalog, const react::State &react,
+                                        const react::ValueRead &values, Handle object, Step now,
+                                        double hz) {
   std::vector<std::string> result;
-  for (auto id : object_action_ids(models, scripts, instances, values, object))
-    result.push_back(react::action_signature(values.terms, native, id));
+  for (auto id : object_action_ids(catalog, react, values, object, now, hz))
+    result.push_back(react::action_signature(values.terms, react.native_declarations, id));
   return result;
 }
 std::vector<std::string> player_actions(const react::NativeActions &native,
@@ -111,11 +109,10 @@ std::vector<std::pair<Handle, std::string>> describe_zones(const catalog::State 
     result.emplace_back(zone, object_text(catalog, zone, identity.model[zone.slot()]).name);
   return result;
 }
-std::vector<PreparedThing> describe_things(const catalog::State &catalog_state,
-                                           const react::State &react_state,
-                                           const react::ValueRead &values,
-                                           std::span<const observe::Seen> seen,
-                                           const step::Clock &clock, bool far) {
+std::vector<PreparedThing>
+describe_things(const catalog::State &catalog_state, const react::State &react_state,
+                const react::ValueRead &values, const Relation &declared_parts,
+                std::span<const observe::Seen> seen, const step::Clock &clock, bool far) {
   std::vector<PreparedThing> result;
   result.reserve(seen.size());
   for (const auto &thing : seen) {
@@ -129,12 +126,11 @@ std::vector<PreparedThing> describe_things(const catalog::State &catalog_state,
       continue;
     }
     // A look describes what is seen; values and elaborated details are inspect's.
-    auto description = describe_object(thing.object, values.identity, catalog_state, values, {},
-                                       clock.step, clock.hz);
+    auto description = describe_object(thing.object, values.identity, catalog_state, values,
+                                       declared_parts, {}, clock.step, clock.hz);
     if (thing.reachable)
       description.actions =
-          object_actions(catalog_state.models, catalog_state.scripts, react_state.installations,
-                         react_state.native_declarations, values, thing.object);
+          object_actions(catalog_state, react_state, values, thing.object, clock.step, clock.hz);
     result.push_back({thing, std::move(description)});
   }
   return result;
@@ -177,13 +173,13 @@ net::Reply read_look(const amber::catalog::State &catalog_state,
         describe_intent(step_state.intents, body),
         describe_zones(catalog_state, values.identity, space_state.zones, std::move(scan.zones))};
     const auto things = describe_things(
-        catalog_state, react_state, values,
+        catalog_state, react_state, values, objects_state.declared_parts,
         std::span<const observe::Seen>(scan.things).first(std::min(limit, scan.things.size())),
         clock, false);
-    const auto far = describe_things(catalog_state, react_state, values, scan.far, clock, true);
+    const auto far = describe_things(catalog_state, react_state, values,
+                                     objects_state.declared_parts, scan.far, clock, true);
     const auto body_actions =
-        object_actions(catalog_state.models, catalog_state.scripts, react_state.installations,
-                       react_state.native_declarations, values, body);
+        object_actions(catalog_state, react_state, values, body, clock.step, clock.hz);
     const auto player_actions = net::player_actions(react_state.native_declarations, values);
     auto result =
         net::observation(clock.step, clock.hz, self, things, far, body_actions, player_actions);

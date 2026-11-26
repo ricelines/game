@@ -42,7 +42,17 @@ def main():
         ["nix", "build", f"{source}#bubblewrap", "--out-link", str(cache / "bubblewrap")],
         check=True,
     )
-    data = {"library_paths": libraries, "bwrap": str(cache / "bubblewrap/bin/bwrap")}
+    # The authoring service encodes viewers' GPU-ready image copies with KTX-Software.
+    subprocess.run(
+        ["nix", "build", f"{source}#ktx-tools", "--out-link", str(cache / "ktx-tools")],
+        check=True,
+    )
+    data = {
+        "library_paths": libraries,
+        "bwrap": str(cache / "bubblewrap/bin/bwrap"),
+        # Releases copy this file without the out-link, which still keeps the store path alive.
+        "ktx": str((cache / "ktx-tools").resolve() / "bin/ktx"),
+    }
     data["loader"] = next(
         str(Path(path) / "ld-linux-x86-64.so.2")
         for path in libraries

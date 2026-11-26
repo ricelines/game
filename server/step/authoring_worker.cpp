@@ -74,7 +74,8 @@ std::vector<catalog::Asset> prepare_assets(const catalog::Hash &root, const std:
   auto load = [&](const catalog::Hash &hash, const std::string &canonical) {
     if (!loaded.insert(hash).second)
       return;
-    auto asset = catalog::read_asset(settings.asset_root, hash, canonical, settings.pins);
+    auto asset = catalog::read_asset(settings.asset_root, hash, canonical, settings.pins,
+                                     settings.light_site_margin_m);
     catalog::resolve_manifest_terms(asset, registry.terms);
     result.push_back(std::move(asset));
   };

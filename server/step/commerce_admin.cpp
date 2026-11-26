@@ -140,6 +140,8 @@ Json rights_json(perm::Rights rights, perm::ScopeKind scope) {
     result = rights_json(rights & perm::all_rights, perm::ScopeKind::Object);
     for (const auto &name : rights_json(rights >> 8, perm::ScopeKind::Plot))
       result.push_back("land_" + name.get<std::string>());
+    if (rights & perm::survey_right)
+      result.push_back("land_survey");
   } else if (scope == perm::ScopeKind::Plot) {
     constexpr std::array names{"build", "enter", "run_scripts", "transfer", "return"};
     for (std::size_t index = 0; index < names.size(); ++index)

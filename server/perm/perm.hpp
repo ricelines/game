@@ -22,6 +22,9 @@ constexpr Rights bit(Verb verb) {
 }
 inline constexpr Rights all_rights = (Rights{1} << 7) - 1;
 inline constexpr Rights inherited_rights = bit(Verb::Edit) | bit(Verb::Copy) | bit(Verb::Transfer);
+// Survey applies to unsurveyed land and cannot be granted on a particular plot.
+inline constexpr Rights survey_right = Rights{1} << 13;
+inline constexpr Rights all_land_rights = all_rights | (Rights{31} << 8) | survey_right;
 enum class HolderKind : std::uint8_t { Player, Script };
 struct Holder {
   HolderKind kind = HolderKind::Player;
@@ -153,7 +156,8 @@ enum class Reason {
   StaleGoods,
   NotParticipant,
   NotPresent,
-  PriceChanged
+  PriceChanged,
+  ProtectedGoods
 };
 enum class LandVerb : std::uint8_t { Build, Enter, RunScripts, Transfer, Return };
 enum class PlotKind : std::uint8_t { Street, Alley, Lot };
@@ -168,6 +172,7 @@ struct Plot {
   std::array<float, 4> bounds{}; // min x, min y, max x, max y
   std::vector<PlayerId> banned;  // sorted
   PlotKind kind = PlotKind::Lot;
+  bool auction_pool = false;
 };
 struct Plots {
   std::vector<Plot> rows{Plot{}};
@@ -182,7 +187,11 @@ struct LandSettings {
   float street_width_m, port_spacing_m, block_m, way_m, lot_front_m, lot_min_m;
   std::uint32_t pool_lots_min;
   GroupId way_group = 0;
+  float survey_max_span_m = 0;
+  std::uint32_t survey_max_plots = 0;
 };
+float shared_edge_m(const std::array<float, 4> &, const std::array<float, 4> &);
+std::string_view public_frontage(const Plots &, const std::array<float, 4> &, float minimum_m);
 struct PlotFacts {
   PlotId id;
   PlayerId owner;
@@ -191,6 +200,7 @@ struct PlotFacts {
   std::int64_t port;
   float port_x;
   bool open, build_open;
+  bool auction_pool;
 };
 PlotFacts plot_facts(const Plots &, PlotId, const LandSettings &);
 void set_plot_owner(Plots &, PlotId, PlayerId);
@@ -395,9 +405,10 @@ SwapResult accept(amber::perm::State &perm_state, amber::ObjectState &objects_st
                   const Target &goods, OfferId, std::int64_t max_price, std::size_t mailbox_max,
                   Step, std::span<const Target> parts = {});
 OfferResult offer_plot(State &, Holder, PlotId, std::int64_t price, PlayerId buyer, Step expiry,
-                       Step now);
+                       Step now, bool architect = false);
 Reason set_offer_price(Offers &, Holder, OfferId, std::int64_t price, Step now);
-SwapResult accept_plot(State &, const Buyer &, OfferId, std::int64_t max_price, Step);
+SwapResult accept_plot(State &, const Buyer &, OfferId, std::int64_t max_price, Step,
+                       bool maker_architect = false);
 SwapResult give(amber::perm::State &perm_state, amber::ObjectState &objects_state, Holder sender,
                 const Target &, PlayerId recipient, Handle recipient_body, bool present,
                 std::size_t mailbox_max, Step, std::span<const Target> parts = {});
@@ -408,6 +419,7 @@ struct ReturnRequest {
   PlotId plot = 0;
   Handle owner_body;
   bool present = false, forced = false;
+  GroupId public_works_group = 0;
 };
 SwapResult return_goods(State &, const ReturnRequest &, Step);
 

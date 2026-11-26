@@ -14,12 +14,15 @@ from pathlib import Path
 import build123d as bd
 import numpy as np
 from OCP.BRep import BRep_Tool
+from OCP.BRepLib import BRepLib_ToolTriangulatedShape
+from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID, TopAbs_VERTEX
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 
 from amb import shapes
-from bake.gltf import write_glb
+from bake.gltf import smooth_group_normals, write_glb
 from bake.parameters import asset_hash, resolve_declaration
 
 
@@ -128,25 +131,70 @@ def load_native(path: Path):
     return library
 
 
-def _mesh(shape, tolerance):
-    # Read OCCT's triangulation directly. build123d's tessellate returns a
-    # Vector wrapper for every point, which this pipeline immediately unwraps.
-    shape.mesh(tolerance)
-    points, indices = [], []
+def _cone_strip(face, mesh):
+    # A complete straight taper is ruled between two circles. Retain OCCT's exact
+    # rim vertices (shared with the caps) and its UV seam for surface normals.
+    edges = list(face.edges())
+    if (
+        len(edges) != 3
+        or sum(e.geom_type == bd.GeomType.CIRCLE and e.is_closed for e in edges) != 2
+    ):
+        return None
+    uv = [mesh.UVNode(i).Coord() for i in range(1, mesh.NbNodes() + 1)]
+    low, high = min(v for _, v in uv), max(v for _, v in uv)
+    rings = [
+        sorted((u, i) for i, (u, v) in enumerate(uv, 1) if abs(v - end) < 1e-10)
+        for end in (low, high)
+    ]
+    bottom, top = rings
+    if (
+        len(bottom) < 4
+        or len(bottom) != len(top)
+        or any(abs(a[0] - b[0]) > 1e-9 for a, b in zip(bottom, top, strict=True))
+    ):
+        return None
+    triangles = []
+    for j in range(len(bottom) - 1):
+        a, b = bottom[j][1], bottom[j + 1][1]
+        c, d = top[j][1], top[j + 1][1]
+        triangles.extend(((a, b, c), (b, d, c)))
+    return triangles
+
+
+def _mesh(shape, config, shading=None):
+    tolerance = max(
+        config["LINEAR_TOLERANCE_M"],
+        max(_bounds(shape, config)["size"]) * config["RELATIVE_TOLERANCE"],
+    )
+    # The configured linear deflection is already in metres. build123d's mesh()
+    # interprets the number as relative and also reuses prior triangulations.
+    BRepMesh_IncrementalMesh(
+        shape.wrapped, tolerance, False, config["ANGULAR_TOLERANCE_RAD"], False
+    )
+    points, normals, indices = [], [], []
+    groups = []
     for face in shape.faces():
         location = TopLoc_Location()
         mesh = BRep_Tool.Triangulation_s(face.wrapped, location)
         transform = location.Transformation()
-        offset = len(points)
-        for index in range(1, mesh.NbNodes() + 1):
-            point = mesh.Node(index).Transformed(transform)
-            points.append(list(point.Coord()))
-        reversed_face = face.wrapped.Orientation() == TopAbs_REVERSED
-        for index in range(1, mesh.NbTriangles() + 1):
-            a, b, c = mesh.Triangle(index).Get()
-            a, b, c = a + offset - 1, b + offset - 1, c + offset - 1
-            indices.extend((a, c, b) if reversed_face else (a, b, c))
-    return points, indices
+        BRepLib_ToolTriangulatedShape.ComputeNormals_s(face.wrapped, mesh)
+        rev = face.wrapped.Orientation() == TopAbs_REVERSED
+        triangles = _cone_strip(face, mesh) if face.geom_type == bd.GeomType.CONE else None
+        if triangles is None:
+            triangles = [mesh.Triangle(i).Get() for i in range(1, mesh.NbTriangles() + 1)]
+        remap = {}
+        for i in sorted({i for t in triangles for i in t}):
+            remap[i] = len(points)
+            points.append(mesh.Node(i).Transformed(transform).Coord())
+            normal = mesh.Normal(i).Transformed(transform)
+            normals.append(normal.Reversed().Coord() if rev else normal.Coord())
+        if shading:
+            groups.extend([shading.get(face, 0)] * len(remap))
+        for a, b, c in triangles:
+            indices.extend((remap[a], remap[c if rev else b], remap[b if rev else c]))
+    if groups:
+        normals = smooth_group_normals(points, normals, indices, groups)
+    return points, normals, indices
 
 
 def _geometry_hash(output):
@@ -170,13 +218,10 @@ def _check_bindings(bindings, cavity):
             raise BakeError("geometry", "Container binding requires a measured liquid cavity")
 
 
-def _geometry(shape, output, metadata, config, library, compiled, exact_liquid=None):
+def _geometry(shape, output, metadata, config, library, compiled, exact_liquid=None, mesh=None):
     output.mkdir(parents=True, exist_ok=True)
     measured = _measure(shape, config)
-    tolerance = max(
-        config["LINEAR_TOLERANCE_M"], max(measured["size"]) * config["RELATIVE_TOLERANCE"]
-    )
-    points, indices = _mesh(shape, tolerance)
+    points, normals, indices = mesh if mesh is not None else _mesh(shape, config)
     if len(indices) // 3 > config["TRIS_MAX"]:
         raise BakeError("tessellation", "Model exceeds configured triangle limit")
     capacity_grid = 0 if exact_liquid is not None else config["CAPACITY_GRID"]
@@ -186,6 +231,7 @@ def _geometry(shape, output, metadata, config, library, compiled, exact_liquid=N
     key = (
         np.asarray(points, dtype="<f4").tobytes(),
         np.asarray(indices, dtype="<u4").tobytes(),
+        np.asarray(normals, dtype="<f4").tobytes(),
         capacity_grid,
     )
     prior = compiled.get(key)
@@ -198,6 +244,7 @@ def _geometry(shape, output, metadata, config, library, compiled, exact_liquid=N
                 "capacity_grid": capacity_grid,
                 "lod_ratios": config["LOD_RATIOS"],
                 "lod_relative_error": config["LOD_RELATIVE_ERROR"],
+                "lod_projected_area_error": config["LOD_PROJECTED_AREA_ERROR"],
                 "interior": {
                     "cell_m": config["INTERIOR_CELL_M"],
                     "closing_m": config["INTERIOR_CLOSING_M"],
@@ -212,7 +259,9 @@ def _geometry(shape, output, metadata, config, library, compiled, exact_liquid=N
         measured["lods"] = [
             {
                 "file": f"lod{i}.glb",
-                "triangles": write_glb(output / f"lod{i}.glb", points, values, flat=i > 0),
+                "triangles": write_glb(
+                    output / f"lod{i}.glb", points, normals, values, welded=i > 0
+                ),
             }
             for i, values in enumerate(geometry_lods)
         ]
@@ -273,6 +322,17 @@ def author(source: str, supplied: dict, output: Path, config: dict) -> dict:
         "bindings": namespace.get("BINDINGS", {}),
         "standard": asdict(standard) if standard else None,
     }
+    if select_groups := namespace.get("shading_groups"):
+        # Serialize selections in the same BREP traversal order as named part solids.
+        # Author code only runs in this fork. The measurement fork consumes indices.
+        groups = []
+        for solid_index, solid in enumerate(shape.solids()):
+            faces = solid.faces()
+            face_indices = {face: i for i, face in enumerate(faces)}
+            groups.append(
+                [[face_indices[f] for f in group] for group in select_groups(solid_index, faces)]
+            )
+        declaration["shading_groups"] = groups
     (output / "declaration.json").write_text(json.dumps(declaration, allow_nan=False))
     return {"status": "done"}
 
@@ -335,7 +395,30 @@ def measure(
     shape = bd.import_brep(authored / "shape.brep")
     # Validate the complete imported topology once. Moving a selected solid to
     # its part origin does not change its validity or closure.
+    BRepTools.Clean_s(shape.wrapped)
     solids = _validate(shape)
+    selections = declaration.get("shading_groups")
+    if selections is not None and (
+        not isinstance(selections, list) or len(selections) != len(solids)
+    ):
+        raise BakeError("metadata", "Shading groups must match the exported solids")
+    next_group = 1
+
+    def face_groups(index, solid):
+        nonlocal next_group
+        result = {}
+        if selections is not None:
+            faces = solid.faces()
+            for group in selections[index]:
+                for i in group:
+                    if type(i) is not int or not 0 <= i < len(faces) or faces[i] in result:
+                        raise BakeError(
+                            "metadata", "A shading face must exist and belong to only one group"
+                        )
+                    result[faces[i]] = next_group
+                next_group += 1
+        return result
+
     parts = declaration["parts"]
     assembly = _bounds(shape, config) if parts else None
     exact_liquid = _standard_liquid(shape, declaration.get("standard"), config)
@@ -358,6 +441,11 @@ def measure(
     selected = set()
     children = {}
     compiled = {}
+    # Identical parts, such as a school's fish, share one asset. A part matches
+    # an earlier one when its declaration is the same and its mesh agrees to a
+    # micrometre once moved to its origin; each copy differs only by rounding.
+    # The shared asset keeps the first part's name as its identity.
+    shared = {}
     for name, part in parts.items():
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name):
             raise BakeError("metadata", "Part names must be path-safe identifiers")
@@ -373,41 +461,59 @@ def measure(
         origin = part["origin"]
         if len(origin) != 3 or not all(math.isfinite(value) for value in origin):
             raise BakeError("metadata", "Part origin must contain three finite coordinates")
-        child_hash = hashlib.sha256(f"{identity}\0part\0{name}".encode()).hexdigest()
         # Measurements need the moved TopoDS solid, not build123d's deep copy
         # of the Python assembly/provenance graph retained by each selected part.
         local = bd.Shape.cast(
             solids[index].wrapped.Moved(bd.Location(tuple(-value for value in origin)).wrapped)
         )
-        child_meta = {
-            **metadata,
-            "hash": child_hash,
-            "parent_asset": identity,
-            "part_name": name,
-            "solid_index": index,
-            "pivot": origin,
-            "parts": {},
+        declared = {
             "sites": part.get("sites", {}),
             "default_script": part.get("script"),
             "default_material": part.get("material", metadata["default_material"]),
             "replicated": part.get("replicated", []),
             "bindings": part.get("bindings", {}),
         }
-        child = _geometry(local, output / "parts" / name, child_meta, config, library, compiled)
-        _check_bindings(child_meta["bindings"], child["cavity"])
-        children[name] = child
-        (output / "parts" / name / "manifest.json").write_text(
-            json.dumps(child, indent=2, allow_nan=False)
+        mesh = _mesh(local, config, face_groups(index, local))
+        points, normals, indices = mesh
+        key = (
+            json.dumps(declared, sort_keys=True),
+            (np.round(np.asarray(points, dtype="<f8"), 6) + 0.0).tobytes(),
+            (np.round(np.asarray(normals), 6) + 0.0).tobytes(),
+            np.asarray(indices, dtype="<u4").tobytes(),
         )
-        (output / "parts" / name / "source.py").write_text(source)
+        if key not in shared:
+            child_hash = hashlib.sha256(f"{identity}\0part\0{name}".encode()).hexdigest()
+            child_meta = {
+                **metadata,
+                "hash": child_hash,
+                "parent_asset": identity,
+                "part_name": name,
+                "parts": {},
+                **declared,
+            }
+            child = _geometry(
+                local, output / "parts" / name, child_meta, config, library, compiled, mesh=mesh
+            )
+            _check_bindings(child_meta["bindings"], child["cavity"])
+            children[name] = child
+            (output / "parts" / name / "manifest.json").write_text(
+                json.dumps(child, indent=2, allow_nan=False)
+            )
+            (output / "parts" / name / "source.py").write_text(source)
+            shared[key] = child_hash
         metadata["parts"][name] = {
-            "asset": child_hash,
+            "asset": shared[key],
             "position": origin,
             "rotation": [0, 0, 0, 1],
         }
     remaining = [solid for index, solid in enumerate(solids) if index not in selected]
     if remaining:
         root = shape if not selected else bd.Compound(remaining)
+        shading = {}
+        if selections is not None:
+            for index, solid in enumerate(solids):
+                if index not in selected:
+                    shading.update(face_groups(index, solid))
         manifest = _geometry(
             root,
             output,
@@ -416,9 +522,12 @@ def measure(
             library,
             compiled,
             exact_liquid if not selected else None,
+            mesh=_mesh(root, config, shading) if shading else None,
         )
     else:
         output.mkdir(parents=True, exist_ok=True)
+        if "light" in metadata["bindings"]:
+            raise BakeError("geometry", "Attach the light to a part with an emitting surface")
         manifest = {
             **metadata,
             **assembly,
@@ -430,7 +539,7 @@ def measure(
             "supports": [],
             "collision": {"static": None, "dynamic": None, "mesh": None, "jolt": "5.6.0"},
             "lods": [
-                {"file": f"lod{i}.glb", "triangles": write_glb(output / f"lod{i}.glb", [], [])}
+                {"file": f"lod{i}.glb", "triangles": write_glb(output / f"lod{i}.glb", [], [], [])}
                 for i in range(3)
             ],
         }

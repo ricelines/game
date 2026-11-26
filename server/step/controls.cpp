@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 
 namespace amber::step {
 namespace {
@@ -124,6 +125,15 @@ std::variant<NativeCall, InputReply> parse_action_input(const Input &input,
     if (registered == terms.by_name.end())
       throw std::invalid_argument("unknown registered action: " + name);
     call.request.action = registered->second;
+    const auto accepted = input.fields.value("accept", nlohmann::json::object());
+    for (const auto &[name, amount] : accepted.items()) {
+      const auto term = terms.by_name.find(name);
+      if (term == terms.by_name.end() || !terms.rows[term->second].conserved ||
+          terms.rows[term->second].kind != react::Kind::Quantity || !amount.is_number() ||
+          !(amount.get<double>() >= 0) || !std::isfinite(amount.get<double>()))
+        throw std::invalid_argument("accept names conserved quantities and nonnegative amounts");
+      call.request.accept.push_back({term->second, amount.get<double>()});
+    }
     if (input.fields.contains("target")) {
       const auto &target = input.fields.at("target");
       if (!target.is_string() ||

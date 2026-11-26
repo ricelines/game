@@ -216,6 +216,16 @@ void ordinary_transfer_and_live_processes() {
                   2 &&
               f.f.properties[1].get(f.f.c.slot())->numeric() == 1,
           "both endpoints stay unchanged when destination authority is revoked");
+  f.f.processes[1].erase(f.f.b.slot());
+  f.f.properties[1].set(f.f.b.slot(), Value(5.));
+  result = f.transfer(f.f.b, bounded, f.f.c, {{1, .5}});
+  require(result.reply.at("ok") && result.reply.at("amount") == .5 &&
+              result.reply.at("accepted").at("amount") == .5 &&
+              f.f.properties[1].get(f.f.c.slot())->numeric() == 1.5,
+          "a receiver's accept stands in for Use and caps the transfer at the accepted amount");
+  result = f.transfer(f.f.b, bounded, f.f.a, {{1, .5}});
+  require(result.reply.contains("denied"),
+          "consent covers only the object that accepted, not another receiver");
 }
 void ordinary_grasp_release_seat_and_flight() {
   test_physical::Fixture f;

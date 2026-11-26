@@ -41,7 +41,8 @@ enum class ControlKind : std::uint8_t {
   AuthoringFailed,
   Events,
   Debug,
-  View
+  View,
+  Assets
 };
 }
 
@@ -49,9 +50,15 @@ namespace amber::net {
 using SessionId = std::uint64_t;
 using Bytes = std::vector<std::uint8_t>;
 using AssetHash = std::array<std::uint8_t, 32>;
+// A replicated state (S6.3). A process travels as its parameters and the viewer
+// evaluates it; a term with a measured default also carries that measured value.
 struct ReplicatedValue {
+  enum Kind : std::uint8_t { Process = 1, Measured = 2 };
   std::uint16_t term;
-  float value;
+  std::uint8_t kind = 0;
+  float value = 0, measured = 0;
+  std::uint32_t step0 = 0;
+  float rate = 0, lo = 0, hi = 0;
   bool operator==(const ReplicatedValue &) const = default;
 };
 struct Entity {
@@ -186,8 +193,9 @@ struct LightRole {
   float radius_m, source_radius_m;
 };
 double binding_value(const ScalarBinding &, Handle, const react::ValueRead &, Step, double hz);
+// declared_parts lets a description's mass include the thing's parts (S1.3).
 ObjectDescription describe_object(Handle, IdentityRead, const amber::catalog::State &catalog_state,
-                                  const react::ValueRead &,
+                                  const react::ValueRead &, const Relation &declared_parts,
                                   std::span<const TermId> inspection_terms, Step, double hz);
 const catalog::Text &object_text(const catalog::State &, Handle, ModelId);
 nlohmann::json object_metadata(IdentityRead, AuthorityRead, ParentRead, const catalog::State &,
@@ -297,6 +305,7 @@ std::string validate_register_script(const Json &);
 std::string validate_authoring_failed(const Json &);
 std::string validate_events(const Json &);
 std::string validate_debug(const Json &);
+std::string validate_assets(const Json &);
 
 struct Principal {
   PlayerId player = 0;
@@ -402,17 +411,15 @@ struct RecordFeed {
   std::deque<Entry> rows;
   std::size_t capacity;
 };
-std::vector<TermId> object_action_ids(const catalog::Models &models,
-                                      const catalog::Scripts &scripts,
-                                      const react::InstanceScripts &instances,
-                                      const react::ValueRead &values, Handle object);
+// An object's actions: its own scripts' and those of the rules that apply to it.
+std::vector<TermId> object_action_ids(const catalog::State &catalog, const react::State &react,
+                                      const react::ValueRead &values, Handle object, Step now,
+                                      double hz);
 std::vector<TermId> player_action_ids(const react::NativeActions &native,
                                       const react::ValueRead &values);
-std::vector<std::string> object_actions(const catalog::Models &models,
-                                        const catalog::Scripts &scripts,
-                                        const react::InstanceScripts &instances,
-                                        const react::NativeActions &native,
-                                        const react::ValueRead &values, Handle object);
+std::vector<std::string> object_actions(const catalog::State &catalog, const react::State &react,
+                                        const react::ValueRead &values, Handle object, Step now,
+                                        double hz);
 std::vector<std::string> player_actions(const react::NativeActions &native,
                                         const react::ValueRead &values);
 void remove_session(SessionViews &views, observe::Hearing &hearing, SessionId session);
@@ -424,7 +431,8 @@ Reply read_look(const amber::catalog::State &catalog_state, const amber::react::
 Reply read_actions(const amber::catalog::State &catalog_state,
                    const amber::react::State &react_state, const amber::ObjectState &objects_state,
                    observe::Hearing &hearing, const amber::Settings &settings,
-                   const amber::perm::State &perm_state, Step now, const Invocation &call);
+                   const amber::perm::State &perm_state, const amber::step::Clock &clock,
+                   const Invocation &call);
 Reply read_inspect(const amber::catalog::State &catalog_state,
                    const amber::react::State &react_state, observe::Hearing &hearing,
                    const amber::ObjectState &objects_state, const amber::perm::State &perm_state,
@@ -436,6 +444,8 @@ Reply read_events(const RecordFeed &feed, const SessionViews &sessions, const Pr
                   float radius_m, std::size_t default_limit, const Invocation &call);
 Reply read_debug(const space::Space &space, IdentityRead identity, Step now, float default_radius_m,
                  Json stats, const Invocation &call);
+// What a viewer needs to choose and draw an asset's geometry before fetching it (S6.2).
+Reply read_assets(const catalog::Assets &assets, const Invocation &call);
 struct ReplicationIndex {
   struct Asset {
     AssetHash hash;
@@ -447,19 +457,18 @@ struct ReplicationIndex {
   struct Row {
     std::string asset;
     Cell cell;
-    bool process, published;
-    std::optional<Step> sampled;
+    bool published;
     bool queued = false; // listed in dirty
   };
   Settings settings;
   std::unordered_map<std::string, Asset> assets;
   std::unordered_map<std::uint64_t, Row> rows;
-  std::map<Cell, std::unordered_set<std::uint64_t>> cells, process_cells;
+  std::map<Cell, std::unordered_set<std::uint64_t>> cells;
   std::map<Cell, std::size_t> viewers;
   std::unordered_map<SessionId, std::set<Cell>> interests;
   // Rows awaiting the next publication, each listed once while queued.
   std::vector<std::uint64_t> dirty;
-  std::unordered_set<std::uint64_t> active_processes, removed;
+  std::unordered_set<std::uint64_t> removed;
   explicit ReplicationIndex(Settings value) : settings(value) {}
 };
 // Register again after a model/parameter rebind; no authoritative instance fields are copied.
@@ -467,7 +476,7 @@ void register_replication(ReplicationIndex &, Handle, IdentityRead, TransformRea
                           const catalog::Models &, const catalog::ParameterBlocks &,
                           const catalog::Assets &, const react::ValueRead &);
 void moved(ReplicationIndex &, Handle, TransformRead);
-void value_changed(ReplicationIndex &, Handle, TermId, const react::Processes &);
+void value_changed(ReplicationIndex &, Handle, TermId);
 void changed(ReplicationIndex &, Handle);
 void retire_replication(ReplicationIndex &, Handle);
 void view_interest(ReplicationIndex &, SessionId, Vec3);

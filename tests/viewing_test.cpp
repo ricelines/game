@@ -75,7 +75,7 @@ void land_browse_and_actions() {
   };
   const auto actions = [&] {
     return net::read_actions(catalog_state, react_state, objects, hearing, settings, permissions,
-                             clock.step, call)
+                             clock, call)
         .fields;
   };
   call.request.fields = {{"target", "land"}, {"owner", "self"}};
@@ -115,7 +115,26 @@ void land_browse_and_actions() {
                                             {"target", "offer:1"},
                                             {"args", {{"max_price", 19}}}},
           "a buyable row names the exact acceptance call");
-  call.request.fields = {{"target", "land"}};
+  call.request.fields = {{"target", "land"}, {"limit", 10}};
+  page = inspect();
+  std::vector<int> every;
+  for (const auto &plot : page["land"])
+    every.push_back(plot["plot"]);
+  require(page["mode"] == "all" && page["more"] == false && every == std::vector<int>{2, 3, 5, 6} &&
+              !page["land"][0].contains("dist_m"),
+          "a caller without a body lists every lot in plot order, not the street");
+  call.request.fields = {{"target", "land"}, {"limit", 2}, {"cursor", 2}};
+  page = inspect();
+  require(page["land"].size() == 2 && page["land"][0]["plot"] == 3 &&
+              page["land"][1]["plot"] == 5 && page["next_cursor"] == 5 && page["more"] == true,
+          "the bodiless listing pages after its cursor");
+  call.request.fields = {{"target", "survey"}, {"limit", 1}};
+  page = inspect();
+  require(page["mode"] == "survey" && page["land"].size() == 1 &&
+              page["land"][0]["kind"] == "street" && page["next_cursor"] == 1,
+          "survey includes public ways in parcel order");
+
+  call.request.fields = {{"target", "land"}, {"sort", "distance"}};
   require(inspect().contains("error"), "plots in sight need a live body");
   ObjectInit init;
   init.model = 1;
@@ -179,15 +198,16 @@ void land_browse_and_actions() {
   require(listed["ok"] == true &&
               land_actions == std::set<std::string>{"base.land_quote", "engine.abandon_plot",
                                                     "engine.accept", "engine.cancel_offer",
-                                                    "engine.grant", "engine.join_plots",
-                                                    "engine.offer_plot", "engine.plot_permissions",
-                                                    "engine.return", "engine.revoke",
-                                                    "engine.set_offer_price", "engine.split_plot"},
+                                                    "engine.dedicate_plot", "engine.grant",
+                                                    "engine.join_plots", "engine.offer_plot",
+                                                    "engine.plot_permissions", "engine.return",
+                                                    "engine.revoke", "engine.set_offer_price",
+                                                    "engine.split_plot", "engine.survey"},
           "land action space includes land verbs, shared commerce/grants and the world rule");
   const auto ordinary = net::player_action_ids(
       react_state.native_declarations, react::value_read(objects, catalog_state, react_state));
   for (auto id : {native.offer_plot, native.split_plot, native.join_plots, native.abandon_plot,
-                  admin.plot_permissions})
+                  native.survey, native.dedicate_plot, admin.plot_permissions})
     require(std::ranges::find(ordinary, id) == ordinary.end(),
             "ordinary player discovery does not repeat the land-only commands");
   require(std::ranges::find(ordinary, native.accept) != ordinary.end(),
@@ -507,6 +527,29 @@ int main(int argc, char **argv) {
     const auto targeted =
         catalog::declare_native(native, terms, "engine.targeted", "Edit a selected object", "edit",
                                 false, {{"type", "object"}}, react::WritingAction::EditText);
+    // A restored world keeps its engine actions' ids and takes the running engine's wording.
+    const auto declared = terms.by_name.at("engine.example");
+    require(catalog::declare_native(
+                native, terms, "engine.example", "A reworded native descriptor", "", false,
+                {{"type", "object"},
+                 {"required", {"amount"}},
+                 {"properties",
+                  {{"amount", {{"type", "integer"}}}, {"note", {{"type", "string"}}}}}},
+                react::WritingAction::EditText) == declared &&
+                terms.rows.at(declared).description == "A reworded native descriptor",
+            "engine action wording follows the running engine");
+    react::Term quantity;
+    quantity.name = "engine.not_an_action";
+    quantity.kind = react::Kind::Quantity;
+    catalog::append_term(terms, {quantity}, {0, "A world term that only shares a name."});
+    bool refused = false;
+    try {
+      catalog::declare_native(native, terms, "engine.not_an_action", "Pretend action", "", false,
+                              {{"type", "object"}}, react::WritingAction::EditText);
+    } catch (const std::invalid_argument &) {
+      refused = true;
+    }
+    require(refused, "a native action never takes over a world term of another kind");
     react_state.inspection_terms = {1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
     catalog::AuthoredTexts &authored_texts = catalog_state.authored_text;
     const auto detail_id = catalog::append_authored_text(
@@ -561,7 +604,7 @@ int main(int argc, char **argv) {
             s.perception.events_per_response = 40;
             return s;
           }(),
-          perm_state, now, request);
+          perm_state, amber::step::Clock{.step = now, .hz = 20}, request);
     };
     auto action_call = call;
     action_call.request.fields = {{"name", "test.t3"}};

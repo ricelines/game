@@ -53,9 +53,30 @@ CommerceDeclarations declare_commerce(react::Terms &terms, react::NativeActions 
           {{"price", money}, {"buyer", str}, {"expires_s", {{"type", "number"}, {"minimum", 0}}}},
           {"price"}, {{"price", 1}}));
   const Json plot = {{"type", "integer"}, {"minimum", 1}, {"maximum", UINT32_MAX}};
+  const Json parcel = {
+      {"type", "object"},
+      {"properties",
+       {{"kind", {{"type", "string"}, {"enum", {"street", "alley", "lot"}}}},
+        {"bounds",
+         {{"type", "array"}, {"minItems", 4}, {"maxItems", 4}, {"items", {{"type", "integer"}}}}}}},
+      {"required", {"kind", "bounds"}},
+      {"additionalProperties", false}};
+  ids.survey =
+      add(react::ExchangeAction::Survey, "engine.survey",
+          "Survey new land as an architect or with a survey grant. Give connected public ways and "
+          "lots as "
+          "rectangles [min x, min y, max x, max y]. Surveyed land belongs to the pool.",
+          "",
+          schema({{"plots", {{"type", "array"}, {"items", parcel}}}}, {"plots"},
+                 {{"plots", Json::array({{{"kind", "lot"}, {"bounds", {0, 96, 180, 216}}}})}}));
   ids.abandon_plot = add(react::ExchangeAction::AbandonPlot, "engine.abandon_plot",
                          "Return a lot to the pool and return its contents to their owners.", "",
                          schema({{"plot", plot}}, {"plot"}, {{"plot", 1}}));
+  ids.dedicate_plot =
+      add(react::ExchangeAction::DedicatePlot, "engine.dedicate_plot",
+          "As an architect, transfer a lot to system ownership. Root takes title, the "
+          "architects group maintains the land and its contents stay in place.",
+          "", schema({{"plot", plot}}, {"plot"}, {{"plot", 1}}));
   auto split = schema({{"plot", plot}, {"x", {{"type", "number"}}}, {"y", {{"type", "number"}}}},
                       {"plot"}, {{"plot", 1}, {"x", 16}});
   split["oneOf"] = Json::array({Json{{"required", {"x"}}}, Json{{"required", {"y"}}}});
@@ -72,7 +93,9 @@ CommerceDeclarations declare_commerce(react::Terms &terms, react::NativeActions 
       "", schema(Json::object(), Json::array(), Json::object()));
   ids.offer_plot =
       add(react::ExchangeAction::OfferPlot, "engine.offer_plot",
-          "Offer a lot for sale to anyone or a named buyer. Requires Transfer on its land.", "",
+          "Offer a lot for sale to anyone or a named buyer. System lots can be listed by "
+          "architects or scripts with Transfer. Private lots require Transfer.",
+          "",
           schema({{"plot", {{"type", "integer"}, {"minimum", 1}, {"maximum", UINT32_MAX}}},
                   {"price", money},
                   {"buyer", str},
@@ -126,7 +149,8 @@ CommerceDeclarations declare_commerce(react::Terms &terms, react::NativeActions 
           "fabricate again.",
           "move",
           schema({{"position", pos}, {"rotation", rot}}, {"position"}, {{"position", {0, 0, 0}}}));
-  for (const auto id : {ids.offer_plot, ids.split_plot, ids.join_plots, ids.abandon_plot})
+  for (const auto id : {ids.offer_plot, ids.split_plot, ids.join_plots, ids.abandon_plot,
+                        ids.dedicate_plot, ids.survey})
     native.rows.at(id).space = "land";
   return ids;
 }

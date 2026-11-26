@@ -26,7 +26,99 @@ void refresh(ObjectState &objects, const perm::Plots &plots, PlotId first, PlotI
         out.changed_objects.push_back(ids.at(slot));
   out.crossed_plots = perm::update_plots(objects.objects, plots, out.changed_objects, true);
 }
+void publish_survey(NativeCompletion &out, ObjectState &objects, const perm::State &state,
+                    const perm::LandSettings &settings, PlotId first, TermId event,
+                    const NativeCall &call) {
+  out.crossed_plots = assign_surveyed_plots(objects, state, first);
+  for (auto id = first; id < state.plots.rows.size(); ++id) {
+    const auto &plot = state.plots.rows[id];
+    if (plot.kind != perm::PlotKind::Lot)
+      continue;
+    const auto holders = perm::plot_holders(plot, state.grants, call.step);
+    const auto &b = plot.bounds;
+    commerce_detail::plot_changed(
+        out, holders, event, call,
+        {"owner", perm::plot_facts(state.plots, id, settings), 0, (b[2] - b[0]) * (b[3] - b[1])});
+  }
+}
+
 } // namespace
+
+NativeCompletion survey_land(perm::State &state, ObjectState &objects, space::State &space,
+                             const perm::LandSettings &settings, const NativeCall &call,
+                             TermId plot_changed, bool architect) {
+  const auto actor = commerce_detail::actor(call);
+  if (!(architect && actor.kind == perm::HolderKind::Player) &&
+      !perm::check_scope(actor, perm::Scope::all_land(), perm::survey_right, state.grants,
+                         call.step))
+    return commerce_detail::denied(
+        "survey", "land", "surveying requires architect authority or an explicit survey grant",
+        "ask an architect to survey the plan or use an installation holding land_survey");
+  const auto added = survey_layout(state, space, settings, call.arguments.at("plots"));
+  auto out = commerce_detail::result(true, {{"plots", added}});
+  publish_survey(out, objects, state, settings, added.front(), plot_changed, call);
+  commerce_detail::record(out, call, "survey", {}, out.reply);
+  out.records.back().kind = record::Kind::System;
+  return out;
+}
+
+void commerce_detail::refill_pool(NativeCompletion &out, ObjectState &objects, perm::State &state,
+                                  space::State &space, const perm::LandSettings &settings,
+                                  TermId event, const NativeCall &call) {
+  const auto first = PlotId(state.plots.rows.size());
+  fill_pool(state, space, settings);
+  publish_survey(out, objects, state, settings, first, event, call);
+}
+
+NativeCompletion dedicate_plot(perm::State &state, ObjectState &objects, space::State &space,
+                               const perm::LandSettings &settings, const NativeCall &call,
+                               TermId plot_changed, bool architect) {
+  const auto id = call.arguments.at("plot").get<PlotId>();
+  const auto on = "plot:" + std::to_string(id);
+  if (!architect || !std::holds_alternative<PlayerId>(call.request.caller))
+    return commerce_detail::denied("architect", on, "dedicating land requires an architect",
+                                   "ask an architect to dedicate the lot");
+  if (!id || id >= state.plots.rows.size() || state.plots.rows[id].id != id)
+    return commerce_detail::denied("lot", on, "unknown plot", "inspect land for an existing lot");
+  auto &plot = state.plots.rows[id];
+  if (plot.kind != perm::PlotKind::Lot)
+    return commerce_detail::denied("lot", on, "this plot is a public way", "choose a lot");
+  const auto preset = (plot.preset & (1u << unsigned(perm::LandVerb::RunScripts))) |
+                      (1u << unsigned(perm::LandVerb::Enter)) | (7u << 8);
+  const bool changed = plot.auction_pool || plot.owner || plot.group != settings.way_group ||
+                       plot.preset != preset || !plot.banned.empty() ||
+                       state.offers.by_plot.contains(id);
+  auto out = commerce_detail::result(changed, {{"plot", id}, {"owner", "p:0"}});
+  if (!changed)
+    return out;
+  if (!plot.owner && (plot.preset & (1u << unsigned(perm::LandVerb::Build))))
+    return commerce_detail::denied("lot", on, "this plot is a public sandbox",
+                                   "choose a lot outside the public sandboxes");
+  const auto holders = perm::plot_holders(plot, state.grants, call.step);
+  const auto previous = plot.owner;
+  const auto revoked = perm::change_plot_owner(state, id, 0);
+  const bool left_pool = plot.auction_pool;
+  plot.auction_pool = false;
+  plot.group = settings.way_group;
+  plot.preset = preset;
+  plot.banned.clear();
+  if (previous)
+    out.notices.emplace_back(previous, Json{{"kind", "changed"},
+                                            {"on", on},
+                                            {"owner", "p:0"},
+                                            {"cleared", commerce_detail::grants(revoked)}});
+  commerce_detail::record(out, call, "plot_owner", {},
+                          {{"plot", id}, {"old_owner", previous}, {"owner", 0}});
+  out.records.back().kind = record::Kind::System;
+  const auto &b = plot.bounds;
+  commerce_detail::plot_changed(out, holders, plot_changed, call,
+                                {"owner", perm::plot_facts(state.plots, id, settings), previous,
+                                 (b[2] - b[0]) * (b[3] - b[1])});
+  if (left_pool)
+    commerce_detail::refill_pool(out, objects, state, space, settings, plot_changed, call);
+  return out;
+}
+
 NativeCompletion abandon_plot(perm::State &state, ObjectState &objects,
                               const DeliveryTargets &delivery, const space::Space &space,
                               const perm::LandSettings &settings, const NativeCall &call,
@@ -46,12 +138,14 @@ NativeCompletion abandon_plot(perm::State &state, ObjectState &objects,
   for (auto object : plot_things(objects, id)) {
     auto returning = call;
     returning.request.target = object;
-    const auto returned = return_goods(state, objects, delivery, space, returning, true);
+    const auto returned =
+        return_goods(state, objects, delivery, space, settings.way_group, returning, true);
     out.custody.insert(out.custody.end(), returned.custody.begin(), returned.custody.end());
     out.changed_objects.insert(out.changed_objects.end(), returned.changed_objects.begin(),
                                returned.changed_objects.end());
   }
   const auto revoked = perm::change_plot_owner(state, id, 0);
+  state.plots.rows[id].auction_pool = !(state.plots.rows[id].preset & 1);
   if (!revoked.empty())
     out.notices.emplace_back(owner, Json{{"kind", "changed"},
                                          {"on", "plot:" + std::to_string(id)},
@@ -86,6 +180,13 @@ NativeCompletion split_plot(perm::State &state, ObjectState &objects,
       plot.bounds[axis + 2] - cut < settings.lot_min_m)
     return commerce_detail::denied("transfer", "plot:" + std::to_string(id), "piece is too narrow",
                                    "cut at least LOT_MIN_M m from each edge");
+  auto lower_bounds = plot.bounds, upper_bounds = plot.bounds;
+  lower_bounds[axis + 2] = upper_bounds[axis] = cut;
+  if (perm::public_frontage(state.plots, lower_bounds, settings.lot_min_m) == "none" ||
+      perm::public_frontage(state.plots, upper_bounds, settings.lot_min_m) == "none")
+    return commerce_detail::denied("transfer", "plot:" + std::to_string(id),
+                                   "cut leaves no frontage",
+                                   "choose a cut that leaves both lots a usable public edge");
   const auto holders = perm::plot_holders(plot, state.grants, call.step);
   const auto owner = plot.owner;
   const auto next = perm::split_plot(state, id, axis, cut, call.step);

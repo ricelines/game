@@ -62,6 +62,8 @@ void write_text(snap::Output &out, const amber::catalog::State &catalog_state,
                          selected ? catalog::ScriptSelection(selected->scripts) : std::nullopt);
   catalog::write_text(out, model_text, instance_text, model_ids, objects);
   catalog::write_authored_texts(out, authored_text, objects);
+  if (!selected)
+    snap::field(out, catalog_state.newcomer_body);
 }
 void read_text(snap::Input &in, catalog::Models &models, catalog::ParameterBlocks &parameters,
                catalog::Scripts &scripts, catalog::ModelTexts &model_text,
@@ -322,6 +324,11 @@ void encode_checkpoint(
   {
     const auto marker = snap::begin_section(out, snap::tags[8]);
     step::write_timers(out, timers, selected);
+    const auto &solar = step_state.solar;
+    out.value8b(solar.anchor_step);
+    out.value8b(solar.anchor_days);
+    out.value8b(solar.day_seconds);
+    out.boolValue(solar.paused);
     snap::end_section(out, marker);
   }
   {
@@ -415,6 +422,8 @@ Decoded decode_checkpoint(const snap::View &view, amber::ObjectState &objects_st
   {
     auto in = snap::section_input(view, snap::tags[4]);
     read_text(in, models, parameters, scripts, model_text, instance_text, authored_text);
+    if (!in.adapter().isCompletedSuccessfully())
+      snap::field(in, catalog_state.newcomer_body);
     snap::check_complete(in);
   }
   {
@@ -435,6 +444,17 @@ Decoded decode_checkpoint(const snap::View &view, amber::ObjectState &objects_st
   {
     auto in = snap::section_input(view, snap::tags[8]);
     step::read_timers(in, timers);
+    // Worlds saved before solar controls keep the configured cycle from step zero.
+    if (!in.adapter().isCompletedSuccessfully()) {
+      auto &solar = step_state.solar;
+      in.value8b(solar.anchor_step);
+      in.value8b(solar.anchor_days);
+      in.value8b(solar.day_seconds);
+      in.boolValue(solar.paused);
+      if (solar.anchor_step > view.header.step || !std::isfinite(solar.anchor_days) ||
+          !(solar.day_seconds > 0 && std::isfinite(solar.day_seconds)))
+        throw std::runtime_error("invalid solar clock in snapshot");
+    }
     snap::check_complete(in);
   }
   {

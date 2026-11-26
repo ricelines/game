@@ -180,6 +180,9 @@ std::optional<NativeCall> prepare_action(const Case &test, const react::Terms &t
   request.action = terms.by_name.at(action.at("term").get<std::string>());
   if (action.contains("target"))
     request.target = test.subjects.at(action.at("target").get<std::string>());
+  const auto accepted = action.value("accept", Json::object());
+  for (const auto &[name, amount] : accepted.items())
+    request.accept.push_back({terms.by_name.at(name), amount.get<double>()});
   auto arguments = action.value("args", Json::object());
   for (auto &[name, input] : arguments.items()) {
     (void)name;

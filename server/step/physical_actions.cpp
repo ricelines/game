@@ -46,6 +46,11 @@ struct QueryBinding {
   IdentityRead identity;
   TransformRead transforms;
 };
+struct LightBinding {
+  const amber::space::State &space_state;
+  IdentityRead identity;
+  const react::State &react_state;
+};
 struct SoundBinding {
   observe::Hearing &hearing;
   IdentityRead identity;
@@ -421,7 +426,8 @@ step::NativeCompletion impulse_action(space::Space &world, IdentityRead identity
     out.changed_objects.push_back(target);
   return out;
 }
-step::NativeCompletion transfer_action(amber::react::State &react_state,
+step::NativeCompletion transfer_action(const amber::catalog::State &catalog_state,
+                                       amber::react::State &react_state,
                                        const amber::ObjectState &objects_state,
                                        const amber::perm::State &perm_state,
                                        const step::NativeCall &call) {
@@ -436,18 +442,27 @@ step::NativeCompletion transfer_action(amber::react::State &react_state,
 
   const auto source = call.request.target;
   const auto destination = input_handle(call.arguments.at("to"), identity);
-  const auto permit =
-      perm::check(actor(call), Verb::Use,
-                  perm::target(identity, authority, limits, perm_state.plots, destination), players,
-                  grants, call.step);
-  if (!permit)
-    return native_denied("use", destination, permit.reason, authority.owner[destination.slot()]);
   const auto term = terms.by_name.at(call.arguments.at("term").get<std::string>());
   const auto &quantity = terms.rows[term];
   auto amount = call.arguments.at("amount").get<double>();
   if (!quantity.conserved || quantity.kind != react::Kind::Quantity ||
       quantity.source != react::Source::State || quantity.combine != react::Combine::None)
     throw std::invalid_argument("transfer requires a conserved state quantity");
+  // The receiver's own consent stands in for a grant on it (S4.5).
+  const auto consent = std::ranges::find_if(
+      call.consent, [&](const Acceptance &row) { return row.term == term && row.amount > 0; });
+  const bool consented = destination == call.consenting && consent != call.consent.end();
+  if (consented)
+    amount = std::min(amount, consent->amount);
+  else if (const auto permit =
+               perm::check(actor(call), Verb::Use,
+                           perm::target(identity, authority, limits, perm_state.plots, destination),
+                           players, grants, call.step);
+           !permit)
+    return native_denied("use", destination, permit.reason, authority.owner[destination.slot()]);
+  const auto values = react::value_read(objects_state, catalog_state, react_state);
+  react::hold_measured(react_state, values, quantity, source);
+  react::hold_measured(react_state, values, quantity, destination);
   const auto current = react::read_state(properties, processes, source, term, call.step, call.hz);
   const auto received =
       react::read_state(properties, processes, destination, term, call.step, call.hz);
@@ -472,6 +487,8 @@ step::NativeCompletion transfer_action(amber::react::State &react_state,
   out.reply = {{"ok", true},
                {"effect", out.changed ? "applied" : "none"},
                {"amount", out.changed ? amount : 0.}};
+  if (consented && out.changed)
+    out.reply["accepted"] = {{"term", term}, {"amount", amount}};
   if (out.changed)
     out.changed_objects = {source, destination};
   return out;
@@ -646,6 +663,32 @@ int near_binding(lua_State *L) {
   lua_setfield(L, -2, "objects");
   return 1;
 }
+// The illuminance at a thing, measured on demand as a look measures it (S4.2).
+int lux_binding(lua_State *L) {
+  auto &b = *static_cast<LightBinding *>(react::binding_data(L));
+  auto &i = react::invocation(L);
+  lua_getfield(L, 1, "handle");
+  const auto self = handle(L, -1, b.identity);
+  lua_pop(L, 1);
+  if (self != i.self.object)
+    luaL_error(L, "lux needs this handler's self");
+  const auto object = lua_isnoneornil(L, 2) ? self : handle(L, 2, b.identity);
+  const auto box = space::bounds(b.space_state, b.identity, object);
+  if (!box)
+    luaL_error(L, "lux needs a placed object");
+  const auto center = (box->min + box->max) * .5f;
+  std::vector<Handle> zones;
+  std::vector<space::LightSample> samples;
+  space::volumes_at(b.space_state.space, b.identity, center, space::VolumeKind::Zone, zones);
+  observe::light_samples(b.space_state.lights, b.identity, center, samples);
+  const auto lux = observe::illuminate(
+      b.space_state.space, b.identity, object, center,
+      observe::ambient_at(b.space_state.zones, zones, outdoor_lux(b.react_state)), samples);
+  if (i.deadline.passed())
+    luaL_error(L, "handler deadline exceeded");
+  lua_pushnumber(L, lux);
+  return 1;
+}
 int ray_binding(lua_State *L) {
   auto &b = *static_cast<QueryBinding *>(react::binding_data(L));
   auto &i = react::invocation(L);
@@ -764,6 +807,9 @@ void bind_physical(react::State &react_state, amber::ObjectState &objects_state,
   react::register_binding(vm, "move_part", move_part_binding, parts);
   react::register_binding(vm, "world.near", near_binding, query);
   react::register_binding(vm, "world.raycast", ray_binding, query);
+  react::register_binding(
+      vm, "world.lux", lux_binding,
+      std::make_shared<LightBinding>(LightBinding{space_state, identity, react_state}));
   react::register_binding(vm, "sound", sound_binding, sound);
 }
 void declare_physical_actions(react::Terms &terms, react::NativeActions &declarations) {

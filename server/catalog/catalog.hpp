@@ -106,9 +106,14 @@ struct DuplicateChoice {
 };
 Hash sha256(std::string_view);
 bool valid_hash(std::string_view);
+Vec3 light_site(const std::filesystem::path &lod, Vec3 requested, float margin);
 Asset read_asset(const std::filesystem::path &root, Hash expected, std::string canonical_params,
-                 const RuntimePins &);
+                 const RuntimePins &, float light_site_margin_m = 0);
 void import_asset(Assets &, Asset);
+// The hash a root asset has under the configured bake version. An asset from an
+// older bake is checked against its own version, then mapped by the same rule.
+Hash current_bake(const std::filesystem::path &root, const Hash &, const std::string &canonical,
+                  const RuntimePins &);
 const std::map<std::string, ModelId> &part_models(const Models &, const ParameterBlocks &, ModelId,
                                                   std::uint32_t params);
 EffectiveAsset resolve_asset(const Models &, const ParameterBlocks &, ModelId, std::uint32_t);
@@ -133,7 +138,7 @@ std::vector<RevisedParameter> definition_parameters(const Models &, const Parame
 // A rare definition edit on the single writer. Parameter block identities stay
 // usable and receive the new geometry; no old definition can be reconfigured in.
 ModelUpdate update_definition(Models &, ParameterBlocks &, ModelTexts &, const Assets &,
-                              ModelId model, ModelId proposal);
+                              const react::ModelSettings &, ModelId model, ModelId proposal);
 
 struct PreparedScript {
   Hash hash, source_hash, bytecode_hash, registry_pin;
@@ -182,8 +187,6 @@ void restore_scripts(Scripts &, react::Vm &, react::RuleVersions &, const Regist
                      const react::Terms &, const RuntimePins &,
                      const std::filesystem::path &source_root,
                      const std::filesystem::path &destination_root);
-void restore_assets(Assets &, const Models &, const ParameterBlocks &, const react::Terms &,
-                    const RuntimePins &, const std::filesystem::path &asset_root);
 ModelRegistration submit_model(Models &, ModelTexts &, react::ModelSettings &, const Assets &,
                                const Scripts &, const react::Terms &, const ModelSubmission &);
 std::uint32_t add_variant(State &family, const State &catalog_state, react::ModelSettings &,
@@ -215,6 +218,7 @@ void read_scripts(snap::Input &, Scripts &);
 struct State {
   Assets assets;
   Models models;
+  ModelId newcomer_body = 0;
   Scripts scripts;
   ParameterBlocks parameters;
   ModelTexts model_text;
@@ -224,6 +228,11 @@ struct State {
   MechanicalBindings mechanical;
   RegistryDocument registry;
 };
+
+void restore_assets(State &, ObjectState &, react::ModelSettings &, const react::Terms &,
+                    const RuntimePins &, const std::filesystem::path &asset_root,
+                    float light_site_margin_m = 0);
+void share_saved_parts(State &, ObjectState &, react::ModelSettings &);
 
 // nullopt means full snapshot; an explicitly empty span means empty capture.
 using ModelSelection = std::optional<std::span<const ModelId>>;

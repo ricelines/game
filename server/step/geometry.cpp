@@ -92,6 +92,13 @@ PhysicalDefinition describe_physics(const GeometryAssets &geometries, const cata
   const double density = intrinsic(roles.density);
   if (!(density > 0))
     throw std::invalid_argument("physical material density must be positive");
+  // An instance's mass is its own once it holds one (S1.3).
+  double mass = asset.volume * density;
+  if (subject.instance && values.identity.valid(subject.instance) && values.mass_term)
+    if (const auto held = react::read_state(values.properties, values.processes, subject.instance,
+                                            values.mass_term, now, hz);
+        held.present && held.value.is_numeric())
+      mass = held.value.numeric();
   auto scalar = [&](const nlohmann::json &binding) -> float {
     if (binding.is_number())
       return binding.get<float>();
@@ -100,11 +107,11 @@ PhysicalDefinition describe_physics(const GeometryAssets &geometries, const cata
     react::Answer answer;
     if (term.source == react::Source::Intrinsic)
       answer = react::read_intrinsic(values.materials, subject.material, term);
-    else if (term.source == react::Source::Measured) {
+    else if (term.source == react::Source::Measured || react::measured_default(term)) {
       double value;
       switch (term.measurement) {
       case react::MeasurementRole::Mass:
-        value = asset.volume * density;
+        value = mass;
         break;
       case react::MeasurementRole::Volume:
         value = asset.volume;
@@ -163,7 +170,7 @@ PhysicalDefinition describe_physics(const GeometryAssets &geometries, const cata
       {roles.friction ? static_cast<float>(intrinsic(roles.friction)) : defaults.friction,
        roles.restitution ? static_cast<float>(intrinsic(roles.restitution)) : defaults.restitution,
        transmission},
-      static_cast<float>(asset.volume * density),
+      static_cast<float>(mass),
       motion == space::Motion::Static,
       motion != space::Motion::Character,
       {}};

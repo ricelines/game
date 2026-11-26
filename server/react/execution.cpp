@@ -85,6 +85,7 @@ bool start_invocation(amber::react::State &react_state, const amber::ObjectState
   invocation.action_caller = input.action_caller;
   invocation.action_body = input.action_body;
   invocation.action_target = input.action_target;
+  invocation.accept = std::move(input.accept);
   refresh_parts(invocation, identity, declared_parts);
   invocation.origin = std::move(input.origin);
   invocation.deadline = input.deadline;

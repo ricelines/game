@@ -37,16 +37,26 @@ void relation_effects(react::DeferredEffects &effects, const PhysicalRelationTer
   }
 }
 void publish_physical(amber::step::State &step_state, record::Journal &journal,
-                      const PhysicalEventTerms &terms, std::size_t event_limit,
-                      const space::StepResult &physics, const amber::step::Clock &clock) {
+                      const react::State &react_state, const react::ValueRead &values,
+                      const catalog::Scripts &scripts, const PhysicalEventTerms &terms,
+                      std::size_t event_limit, const space::StepResult &physics,
+                      const amber::step::Clock &clock) {
   const auto now = clock.step;
   const auto &intents = step_state.intents;
   auto &queues = step_state.queues;
 
+  // A walking body starts and ends contacts with mesh faces every step. Work
+  // for nobody would sit ahead of every timer and input, so it is not queued.
+  const bool handled = react_state.triggers.contains(terms.contact);
   for (const auto &contact : physics.contacts) {
+    if (!handled)
+      break;
     for (const auto &[receiver, sender, normal] :
          {std::tuple{contact.first, contact.second, contact.normal},
           std::tuple{contact.second, contact.first, contact.normal * -1}}) {
+      if (react::dispatch(react_state.triggers, values, receiver, terms.contact, now, clock.hz)
+              .empty())
+        continue;
       const auto &origin = interaction_origin(intents, receiver, sender);
       const auto result = step::enqueue_event(
           queues,
@@ -71,7 +81,8 @@ void publish_physical(amber::step::State &step_state, record::Journal &journal,
     const auto term = relation_term(terms.relations, change.kind);
     const auto &origin = interaction_origin(intents, change.from, change.to);
     for (auto object : {change.from, change.to})
-      step::enqueue_watch(queues, {{object, term}, origin});
+      if (react::has_watch(react_state, values, scripts, {object, term}, now, clock.hz))
+        step::enqueue_watch(queues, {{object, term}, origin});
   }
 }
 space::StepResult advance_motion(space::State &space_state, amber::ObjectState &objects_state,

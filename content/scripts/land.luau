@@ -32,7 +32,7 @@ end
 
 local function read(self, id)
     local ok, plot = pcall(function() return self:plot(id) end)
-    return if ok and plot.kind=='lot' then plot else nil
+    return if ok and plot.kind=='lot' and (plot.owner~='p:0' or plot.auction_pool or plot.build_open) then plot else nil
 end
 
 local function totals(self, id, owner, sign)
@@ -174,7 +174,10 @@ local function changed(self, _, event)
     local id,other = event.plot,event.other
     local plot = changed_plot(event,id,'')
     state.max_id = math.max(state.max_id or 0,id,other)
-    if event.op=='split' then
+    if event.owner=='p:0' and event.auction_pool==false and not plot.build_open then
+        forget(self,id,event.old_owner)
+        if event.op=='join' then forget(self,other,event.old_owner) end
+    elseif event.op=='split' then
         local deadline = state['due:'..id]
         remove_offer(self,id)
         plan(self,plot,s,now,deadline,event.old_owner)
@@ -214,7 +217,7 @@ local function sales(self, s, now)
         end
     end
     if state.offers_dirty and ((state['offered:street'] or 0)<s.on_offer or (state['offered:back'] or 0)<s.on_offer) then
-        for _, id in self:plots('p:0') do
+        for _, id in self:plots('auction_pool') do
             local class = state['class:'..id]
             local count = if class then state['offered:'..class] or 0 else 0
             if class and count<s.on_offer and not state['sandbox:'..id] and not state['offer:'..id] then

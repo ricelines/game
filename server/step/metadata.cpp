@@ -190,9 +190,11 @@ double mass(const react::Terms &terms, const react::Materials &materials, TermId
   return asset.volume * density.value.numeric();
 }
 void push_measurements(lua_State *L, ModelId model, std::uint32_t params, TermId material,
-                       const std::map<TermId, double> &masses, space::Bounds bounds,
-                       double volume) {
-  lua_createtable(L, 0, 8);
+                       const std::map<TermId, double> &masses, double own_mass,
+                       space::Bounds bounds, double volume) {
+  lua_createtable(L, 0, 9);
+  // The root object's own mass, without its declared parts (S1.3).
+  number_field(L, "own_mass_kg", own_mass);
   number_field(L, "model", model);
   number_field(L, "params", params);
   number_field(L, "material", material);
@@ -312,7 +314,8 @@ int measure_model_binding(lua_State *L) {
         override_material ? override_material : b.models.rows[model].material;
     double volume = asset.volume;
     std::map<TermId, double> masses;
-    masses[root_material] += mass(b.terms, b.materials, b.density, asset, root_material);
+    const auto own = mass(b.terms, b.materials, b.density, asset, root_material);
+    masses[root_material] += own;
     for (const auto &[name, child] : catalog::part_models(b.models, b.parameters, model, params)) {
       (void)name;
       const auto &part = b.models.rows[child];
@@ -329,7 +332,7 @@ int measure_model_binding(lua_State *L) {
       maximum = {max[0], max[1], max[2]};
     }
     const auto supports = asset.manifest.value("supports", nlohmann::json::array());
-    push_measurements(L, model, params, root_material, masses, {minimum, maximum}, volume);
+    push_measurements(L, model, params, root_material, masses, own, {minimum, maximum}, volume);
     json_value(L, supports);
     lua_setfield(L, -2, "supports");
     lua_setreadonly(L, -1, true);
@@ -343,7 +346,7 @@ int measure_instance_binding(lua_State *L) {
   const auto object = object_arg(L, 2, b.identity);
   try {
     std::vector<Handle> rows{object};
-    double volume = 0;
+    double volume = 0, own = 0;
     std::map<TermId, double> masses;
     for (std::size_t i = 0; i < rows.size(); ++i) {
       const auto h = rows[i];
@@ -353,7 +356,13 @@ int measure_instance_binding(lua_State *L) {
       const auto material = b.identity.material[h.slot()];
       const auto &asset = b.assets.rows.at(effective.hash);
       volume += asset.volume;
-      masses[material] += mass(b.terms, b.materials, b.density, asset, material);
+      const auto held = react::read(b.values, h, b.values.mass_term, react::invocation(L).step,
+                                    react::invocation(L).hz);
+      const auto amount = held.present ? held.value.numeric()
+                                       : mass(b.terms, b.materials, b.density, asset, material);
+      masses[material] += amount;
+      if (i == 0)
+        own = amount;
       if (const auto *children = b.declared_parts.out.get(h.slot()))
         for (auto child : *children)
           if (b.identity.valid(child))
@@ -378,7 +387,7 @@ int measure_instance_binding(lua_State *L) {
     const auto &inv = react::invocation(L);
     const auto capacity = react::read(b.values, object, b.values.capacity_term, inv.step, inv.hz);
     push_measurements(L, b.identity.model[object.slot()], b.params[object.slot()],
-                      b.identity.material[object.slot()], masses, {minimum, maximum}, volume);
+                      b.identity.material[object.slot()], masses, own, {minimum, maximum}, volume);
     number_field(L, "capacity_m3", capacity.present ? capacity.value.numeric() : 0);
     lua_setreadonly(L, -1, true);
   } catch (const std::exception &error) {
@@ -428,6 +437,8 @@ int plot_binding(lua_State *L) {
   const auto facts = perm::plot_facts(plots, id, b.land);
   lua_createtable(L, 0, 13);
   number_field(L, "plot", id);
+  lua_pushboolean(L, plot.auction_pool);
+  lua_setfield(L, -2, "auction_pool");
   text(L, perm::plot_kind_names[static_cast<unsigned>(plot.kind)]);
   lua_setfield(L, -2, "kind");
   text(L, "p:" + std::to_string(facts.owner));
@@ -486,18 +497,22 @@ int plots_binding(lua_State *L) {
   } else {
     std::size_t size = 0;
     const auto *text = luaL_checklstring(L, 2, &size);
+    const bool pool = std::string_view(text, size) == "auction_pool";
     PlayerId owner = 0;
-    if (size < 3 || text[0] != 'p' || text[1] != ':')
-      luaL_error(L, "plot owner must be p:N");
-    const auto parsed = std::from_chars(text + 2, text + size, owner);
-    if (parsed.ec != std::errc{} || parsed.ptr != text + size)
-      luaL_error(L, "plot owner must be p:N");
+    if (!pool) {
+      if (size < 3 || text[0] != 'p' || text[1] != ':')
+        luaL_error(L, "expected p:N or auction_pool");
+      const auto parsed = std::from_chars(text + 2, text + size, owner);
+      if (parsed.ec != std::errc{} || parsed.ptr != text + size)
+        luaL_error(L, "plot owner must be p:N");
+    }
     const auto found = b.permissions.plots.by_owner.find(owner);
     if (found != b.permissions.plots.by_owner.end())
       for (auto id : found->second) {
         if (inv.deadline.passed())
           luaL_error(L, "handler deadline exceeded");
-        append(id);
+        if (!pool || b.permissions.plots.rows[id].auction_pool)
+          append(id);
       }
   }
   if (inv.deadline.passed())

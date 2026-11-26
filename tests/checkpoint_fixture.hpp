@@ -56,6 +56,7 @@ struct Fixture {
   ScriptId script = 0, unrelated = 0;
   snap::Header header{"checkpoint-fixture", 12, {}};
   void populate(std::size_t extra = 0) {
+    step_state.solar = {7, .375, 900., true};
     using namespace react;
     script = f.add(
         R"(return {kind='model',watches={{term='novel.heat',thresholds={{predicate='above',value=2}}}},

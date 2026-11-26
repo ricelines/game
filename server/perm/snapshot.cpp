@@ -167,7 +167,17 @@ template <class S> void serialize(S &s, Plot &v) {
   s.value4b(v.owner);
   s.value4b(v.group);
   s.value4b(v.preset);
-  s.value1b(v.kind);
+  // Preserve the one-byte wire format: 0/1 are ways, 2/3 are legacy lots
+  // (ordinary/public), and 4/5 are lots inside/outside the auction inventory.
+  std::uint8_t kind =
+      v.kind == PlotKind::Lot ? (v.auction_pool ? 4 : 5) : static_cast<std::uint8_t>(v.kind);
+  s.value1b(kind);
+  if constexpr (std::is_same_v<S, snap::Input>) {
+    if (kind > 5)
+      throw std::invalid_argument("invalid saved plot kind");
+    v.kind = kind < 2 ? static_cast<PlotKind>(kind) : PlotKind::Lot;
+    v.auction_pool = kind == 4 || (kind == 2 && v.id && !v.owner && !(v.preset & 1));
+  }
   s.container4b(v.bounds);
   snap::field(s, v.banned);
 }

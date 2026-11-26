@@ -21,7 +21,6 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
-#include <queue>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -147,6 +146,41 @@ static bool triangle_box(const std::array<VoxelPoint, 3> &triangle, const VoxelP
   return !separated(cross(subtract(v[1], v[0]), subtract(v[2], v[0])));
 }
 
+// Summed projected triangle area detects thin leaves and rings collapsing edge-on
+// even when their vertices remain close to the original surface.
+static VoxelPoint projected_area(const std::vector<Point> &vertices,
+                                 const std::vector<unsigned> &indices) {
+  VoxelPoint area{};
+  for (size_t i = 0; i < indices.size(); i += 3) {
+    const auto a = voxel_point(vertices[indices[i]]);
+    const auto normal = cross(subtract(voxel_point(vertices[indices[i + 1]]), a),
+                              subtract(voxel_point(vertices[indices[i + 2]]), a));
+    for (int axis = 0; axis < 3; ++axis)
+      area[axis] += std::abs(normal[axis]);
+  }
+  return area;
+}
+
+static std::vector<unsigned> render_lod(const std::vector<Point> &vertices,
+                                        const std::vector<unsigned> &full,
+                                        const std::vector<unsigned> &finer, const VoxelPoint &area,
+                                        double max_change, float ratio, float error,
+                                        std::vector<unsigned> candidate) {
+  while (candidate.size() < finer.size()) {
+    const auto projected = projected_area(vertices, candidate);
+    bool preserved = true;
+    for (int axis = 0; axis < 3; ++axis)
+      preserved &= std::abs(projected[axis] - area[axis]) <= max_change * area[axis];
+    if (preserved)
+      return candidate;
+    ratio *= 2;
+    if (ratio * full.size() >= finer.size())
+      break;
+    candidate = simplify(vertices, full, ratio, error);
+  }
+  return finer;
+}
+
 // Cells of edge h over [low, high] with pad empty layers on every side. A cell is
 // solid when any triangle touches it (S8.4).
 struct Voxels {
@@ -189,14 +223,45 @@ static Voxels voxelize(const std::vector<Point> &vertices, const std::vector<uns
       first[axis] = int(std::floor((a - low[axis]) / h - 1e-5)) + pad;
       last[axis] = int(std::floor((b - low[axis]) / h + 1e-5)) + pad;
     }
-    for (int z = std::max(pad, first[2]); z <= std::min(v.nz - 1 - pad, last[2]); ++z)
-      for (int y = std::max(pad, first[1]); y <= std::min(v.ny - 1 - pad, last[1]); ++y)
-        for (int x = std::max(pad, first[0]); x <= std::min(v.nx - 1 - pad, last[0]); ++x) {
+    for (int z = std::max(pad, first[2]); z <= std::min(v.nz - 1 - pad, last[2]); ++z) {
+      auto from = first, to = last;
+      // A long, tilted taper has skinny triangles with enormous axis-aligned
+      // boxes. Bound the candidates in this layer before the exact overlap test.
+      const double bottom = v.origin[2] + (z - 0.00002) * h;
+      const double top = v.origin[2] + (z + 1.00002) * h;
+      std::array<double, 2> lo{INFINITY, INFINITY}, hi{-INFINITY, -INFINITY};
+      for (int edge = 0; edge < 3; ++edge) {
+        auto a = triangle[edge], b = triangle[(edge + 1) % 3];
+        if (a[2] > b[2])
+          std::swap(a, b);
+        if (b[2] < bottom || a[2] > top)
+          continue;
+        const double dz = b[2] - a[2];
+        const double start = dz > 0 ? std::max(0., (bottom - a[2]) / dz) : 0.;
+        const double end = dz > 0 ? std::min(1., (top - a[2]) / dz) : 1.;
+        for (int axis = 0; axis < 2; ++axis) {
+          const double x = std::lerp(a[axis], b[axis], start);
+          const double y = std::lerp(a[axis], b[axis], end);
+          lo[axis] = std::min({lo[axis], x, y});
+          hi[axis] = std::max({hi[axis], x, y});
+        }
+      }
+      if (lo[0] > hi[0])
+        continue;
+      for (int axis = 0; axis < 2; ++axis) {
+        from[axis] = std::max(std::max(pad, first[axis]),
+                              int(std::floor((lo[axis] - low[axis]) / h - 0.00002)) + pad);
+        to[axis] = std::min(std::min(n[axis] - 1 - pad, last[axis]),
+                            int(std::floor((hi[axis] - low[axis]) / h + 0.00002)) + pad);
+      }
+      for (int y = from[1]; y <= to[1]; ++y)
+        for (int x = from[0]; x <= to[0]; ++x) {
           const VoxelPoint center{v.origin[0] + (x + 0.5) * h, v.origin[1] + (y + 0.5) * h,
                                   v.origin[2] + (z + 0.5) * h};
-          if (triangle_box(triangle, center, h * 0.50001))
+          if (!v.solid[v.index(x, y, z)] && triangle_box(triangle, center, h * 0.50001))
             v.solid[v.index(x, y, z)] = 1;
         }
+    }
   }
   return v;
 }
@@ -210,9 +275,9 @@ static Json capacity(const std::vector<Point> &vertices, const std::vector<unsig
   const auto &solid = voxels.solid;
   std::vector<uint8_t> visited(solid.size(), 0);
   auto index = [&](int x, int y, int z) { return voxels.index(x, y, z); };
-  auto height = [&](int z) { return low[2] + (double(z) - 0.5) * h; };
-  using Cell = std::pair<double, size_t>;
-  std::priority_queue<Cell, std::vector<Cell>, std::greater<>> heap;
+  // Spill levels are integer voxel layers. Process each layer completely before
+  // climbing to the next, including lower pockets reached through its openings.
+  std::vector<std::vector<size_t>> levels(nz);
   for (int z = 0; z < nz; ++z)
     for (int y = 0; y < ny; ++y)
       for (int x = 0; x < nx; ++x)
@@ -220,33 +285,36 @@ static Json capacity(const std::vector<Point> &vertices, const std::vector<unsig
           auto at = index(x, y, z);
           if (!solid[at]) {
             visited[at] = 1;
-            heap.emplace(height(z), at);
+            levels[z].push_back(at);
           }
         }
   size_t retained = 0;
   std::array<int, 3> first_retained{nx, ny, nz}, last_retained{};
   constexpr int offsets[6][3] = {{-1, 0, 0}, {1, 0, 0},  {0, -1, 0},
                                  {0, 1, 0},  {0, 0, -1}, {0, 0, 1}};
-  while (!heap.empty()) {
-    auto [level, at] = heap.top();
-    heap.pop();
-    const int x = int(at % nx), y = int((at / nx) % ny), z = int(at / (size_t(nx) * ny));
-    if (level > height(z) + h * 0.01) {
-      ++retained;
-      const std::array cell{x, y, z};
-      for (int axis = 0; axis < 3; ++axis) {
-        first_retained[axis] = std::min(first_retained[axis], cell[axis]);
-        last_retained[axis] = std::max(last_retained[axis], cell[axis]);
+  for (int level = 0; level < nz; ++level) {
+    auto &layer = levels[level];
+    while (!layer.empty()) {
+      const auto at = layer.back();
+      layer.pop_back();
+      const int x = int(at % nx), y = int((at / nx) % ny), z = int(at / (size_t(nx) * ny));
+      if (level > z) {
+        ++retained;
+        const std::array cell{x, y, z};
+        for (int axis = 0; axis < 3; ++axis) {
+          first_retained[axis] = std::min(first_retained[axis], cell[axis]);
+          last_retained[axis] = std::max(last_retained[axis], cell[axis]);
+        }
       }
-    }
-    for (const auto &offset : offsets) {
-      const int a = x + offset[0], b = y + offset[1], c = z + offset[2];
-      if (a < 0 || a >= nx || b < 0 || b >= ny || c < 0 || c >= nz)
-        continue;
-      const auto next = index(a, b, c);
-      if (!visited[next] && !solid[next]) {
-        visited[next] = 1;
-        heap.emplace(std::max(level, height(c)), next);
+      for (const auto &offset : offsets) {
+        const int a = x + offset[0], b = y + offset[1], c = z + offset[2];
+        if (a < 0 || a >= nx || b < 0 || b >= ny || c < 0 || c >= nz)
+          continue;
+        const auto next = index(a, b, c);
+        if (!visited[next] && !solid[next]) {
+          visited[next] = 1;
+          levels[std::max(level, c)].push_back(next);
+        }
       }
     }
   }
@@ -509,13 +577,17 @@ static void compile_mesh(const Json &request, const std::filesystem::path &out,
     if (remap[i] != ~0u)
       original[remap[i]] = i;
   auto lod1 = simplify(compact, welded, ratios[1], relative_error);
-  // LOD2 is distant rendering only. Aim for its specified triangle budget
-  // instead of retaining tiny details because of the collider's error ceiling.
-  auto lod2 = simplify(compact, welded, ratios[2], std::numeric_limits<float>::max());
-  for (auto *lod : {&lod1, &lod2})
+  const auto area = projected_area(compact, welded);
+  const double max_change = request.at("lod_projected_area_error").get<double>();
+  auto render1 =
+      render_lod(compact, welded, welded, area, max_change, ratios[1], relative_error, lod1);
+  const float far_error = std::numeric_limits<float>::max();
+  auto render2 = render_lod(compact, welded, render1, area, max_change, ratios[2], far_error,
+                            simplify(compact, welded, ratios[2], far_error));
+  for (auto *lod : {&lod1, &render1, &render2})
     for (auto &index : *lod)
       index = original[index];
-  std::ofstream(out / "lod-indices.json") << Json{{"lod1", lod1}, {"lod2", lod2}};
+  std::ofstream(out / "lod-indices.json") << Json{{"lod1", render1}, {"lod2", render2}};
 
   JPH::VertexList points;
   for (const auto &v : vertices)

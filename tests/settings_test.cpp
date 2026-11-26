@@ -24,6 +24,8 @@ int main() {
     const auto ordinary = amber::read_settings(AMBER_CONFIG_PATH);
     const auto production = amber::read_settings(AMBER_CONFIG_PATH, "production");
     const auto development = amber::read_settings(AMBER_CONFIG_PATH, "development");
+    require(ordinary.solar_day_seconds == 4 * 3600 && ordinary.solar_latitude_deg == 25.04,
+            "the default solar calendar uses a four-hour day at Kunming");
     require(ordinary.scripts.handler_ms == 5 && production.scripts.handler_ms == 5,
             "default and explicit production retain the 5 ms allowance");
     require(development.scripts.handler_ms == 100,

@@ -48,8 +48,29 @@ bool valid_hash(std::string_view hash) {
            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
          });
 }
+Hash current_bake(const std::filesystem::path &root, const Hash &hash, const std::string &canonical,
+                  const RuntimePins &pins) {
+  hash_id(hash);
+  const auto manifest = nlohmann::json::parse(bytes(root / hash / "manifest.json"));
+  const auto baked = manifest.at("bake_version").get<std::string>();
+  if (baked == pins.bake)
+    return hash;
+  if (manifest.contains("parent_asset"))
+    throw std::runtime_error("a declared part migrates with its assembly");
+  const auto identity = [&](const std::string &version) {
+    auto text = bytes(root / hash / "source.py");
+    text.push_back('\0');
+    text += canonical;
+    text.push_back('\0');
+    text += version;
+    return sha256(text);
+  };
+  if (identity(baked) != hash)
+    throw std::runtime_error("source/parameter identity mismatch");
+  return identity(pins.bake);
+}
 Asset read_asset(const std::filesystem::path &root, Hash expected, std::string canonical,
-                 const RuntimePins &pins) {
+                 const RuntimePins &pins, float light_site_margin_m) {
   hash_id(expected);
   const auto directory = root / expected;
   Asset asset;
@@ -59,7 +80,9 @@ Asset read_asset(const std::filesystem::path &root, Hash expected, std::string c
   asset.canonical_params = std::move(canonical);
   asset.manifest = nlohmann::json::parse(bytes(directory / "manifest.json"));
   const auto &m = asset.manifest;
-  if (m.at("version") != 1 || m.at("hash") != expected || m.at("bake_version") != pins.bake ||
+  // An asset keeps the bake version it was made with. A world restored across a
+  // bake upgrade keeps any assembly whose source no longer bakes (current_bake).
+  if (m.at("version") != 1 || m.at("hash") != expected || !m.at("bake_version").is_string() ||
       m.at("coordinates") != "z_up_meters")
     throw std::runtime_error("asset identity/version mismatch");
   auto params = nlohmann::json::parse(asset.canonical_params);
@@ -101,7 +124,7 @@ Asset read_asset(const std::filesystem::path &root, Hash expected, std::string c
     identity.push_back('\0');
     identity += asset.canonical_params;
     identity.push_back('\0');
-    identity += pins.bake;
+    identity += m.at("bake_version").get<std::string>();
     if (sha256(identity) != expected)
       throw std::runtime_error("source/parameter identity mismatch");
   }
@@ -120,6 +143,7 @@ Asset read_asset(const std::filesystem::path &root, Hash expected, std::string c
     if (minimum.x >= maximum.x || minimum.y >= maximum.y || minimum.z >= maximum.z)
       throw std::runtime_error("measured cavity must have positive extents");
   }
+  bool has_surface = false;
   std::set<std::string> lods;
   for (const auto &lod : m.at("lods")) {
     const auto file = lod.at("file").get<std::string>();
@@ -128,6 +152,8 @@ Asset read_asset(const std::filesystem::path &root, Hash expected, std::string c
     if (!lods.insert(file).second)
       throw std::runtime_error("duplicate LOD artifact");
     regular(directory / file);
+    if (file == "lod0.glb")
+      has_surface = lod.at("triangles").get<unsigned>() != 0;
   }
   if (lods.size() != 3)
     throw std::runtime_error("three LOD artifacts are required");
@@ -150,6 +176,14 @@ Asset read_asset(const std::filesystem::path &root, Hash expected, std::string c
       throw std::runtime_error("invalid child part name");
     hash_id(part.at("asset").get<std::string>());
     (void)vector3(part.at("position"));
+  }
+  if (auto &bindings = asset.manifest.at("bindings"); bindings.contains("light")) {
+    if (has_surface) {
+      auto &site = bindings.at("light").at("site");
+      const auto point = light_site(directory / "lod0.glb", vector3(site), light_site_margin_m);
+      site = {point.x, point.y, point.z};
+    } else
+      bindings.erase("light"); // Older bakes could put a light on an empty assembly root.
   }
   return asset;
 }

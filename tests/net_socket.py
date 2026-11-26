@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.request
 
@@ -37,8 +38,9 @@ def check_http(port: int, asset: str, content: bytes):
     status, headers, body = get(port, "/")
     assert status == 200 and body == b"<html>transport fixture</html>"
     assert headers["Cache-Control"] == "no-cache"
-    status, headers, body = get(port, "/fixture.wasm", **{"Accept-Encoding": "gzip"})
+    status, headers, body = get(port, "/build/version/fixture.wasm", **{"Accept-Encoding": "gzip"})
     assert status == 200 and gzip.decompress(body) == content
+    assert "immutable" in headers["Cache-Control"]
     assert headers["Content-Type"] == "application/wasm"
     assert headers["Content-Encoding"] == "gzip"
     status, headers, body = get(port, f"/assets/{asset}/lod0.glb")
@@ -242,22 +244,29 @@ async def buffering(port: int, cross_soft_limit: bool):
                 break
         if cross_soft_limit:
             assert received_buffer, "uWS lost the buffered frame"
+            with (ROOT / "config.toml").open("rb") as config_file:
+                network = tomllib.load(config_file)["network"]
+            radius = network["ENTER_CELLS"]
+            center = int(4096 / network["CELL_M"])
+            local_cells = {
+                (center + x, y)
+                for x in range(-radius, radius + 1)
+                for y in range(-radius, radius + 1)
+            }
+            expected = local_cells | {(32767, 32767)}
             # Recovery can be scheduled after the control barrier as the TCP
             # buffer drains. It must erase old cells and keyframe all current ones.
             deadline = time.monotonic() + 10
-            while (
-                (128, 0) not in replica.cells
-                or (0, 0) in replica.cells
-                or sum(kind == 1 for kind, _ in frames) < 26
+            while replica.cells.keys() != expected or sum(kind == 1 for kind, _ in frames) < len(
+                expected
             ):
                 assert time.monotonic() < deadline, "soft-limit recovery did not finish"
                 message = await asyncio.wait_for(ws.recv(), 10)
                 assert isinstance(message, bytes)
                 replica.apply(message)
                 frames.append((message[0], len(message)))
-            assert len(replica.cells) == 26
-            assert sum(kind == 3 for kind, _ in frames) == 25
-            assert sum(kind == 1 for kind, _ in frames) == 26, (
+            assert sum(kind == 3 for kind, _ in frames) == len(local_cells)
+            assert sum(kind == 1 for kind, _ in frames) == len(expected), (
                 "crossing SEND_SOFT must recover the stale global stream as well as new cells"
             )
         else:
@@ -286,8 +295,10 @@ async def run(binary: pathlib.Path, backpressure_only: bool = False):
         assets.mkdir()
         (web / "index.html").write_bytes(b"<html>transport fixture</html>")
         content = b"\x00asm transport fixture\n" * 40000
-        (web / "fixture.wasm").write_bytes(content)
-        (web / "fixture.wasm.gz").write_bytes(gzip.compress(content, mtime=0))
+        bundle = web / "build" / "version"
+        bundle.mkdir(parents=True)
+        (bundle / "fixture.wasm").write_bytes(content)
+        (bundle / "fixture.wasm.gz").write_bytes(gzip.compress(content, mtime=0))
         (base / "outside.txt").write_text("must stay outside roots")
         asset = "ab" * 32
         (assets / asset).mkdir()

@@ -106,6 +106,58 @@ struct Fixture {
     return prepared;
   }
 };
+void emitting_face() {
+  Fixture f;
+  // One upward triangle covers half of its bounding square. glTF is Y-up.
+  std::string metadata = R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":42}],
+    "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],
+    "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,-1],"max":[1,0,0]},
+                 {"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],
+    "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}]})";
+  while (metadata.size() % 4)
+    metadata += ' ';
+  const auto path = f.root / "face.glb";
+  {
+    std::ofstream out(path, std::ios::binary);
+    auto word = [&](uint32_t value) { out.write(reinterpret_cast<const char *>(&value), 4); };
+    out.write("glTF", 4);
+    word(2);
+    word(28 + metadata.size() + 44);
+    word(metadata.size());
+    out.write("JSON", 4);
+    out << metadata;
+    word(44);
+    out.write("BIN\0", 4);
+    const float vertices[]{0, 0, 0, 1, 0, 0, 0, 0, -1};
+    const uint16_t indices[]{0, 1, 2, 0};
+    out.write(reinterpret_cast<const char *>(vertices), sizeof(vertices));
+    out.write(reinterpret_cast<const char *>(indices), sizeof(indices));
+  }
+  const Vec3 surface{.25f, .25f, 0}, outside{.25f, .25f, .02f};
+  require(light_site(path, outside, .02f) == outside, "a site at the outward limit is retained");
+  require(light_site(path, {.25f, .25f, -.01f}, .02f) == surface,
+          "a site behind the face moves onto it");
+  require(light_site(path, {.25f, .25f, 12}, .02f) == surface, "distant site moves onto the face");
+  require(light_site(path, {.9f, .9f, 0}, .02f) == Vec3{.5f, .5f, 0},
+          "empty space inside mesh bounds cannot emit");
+  const auto asset = f.asset("lamp", R"({"height":1.0})", 1, 0);
+  const auto dir = f.root / "assets" / asset.hash;
+  std::filesystem::copy_file(path, dir / "lod0.glb",
+                             std::filesystem::copy_options::overwrite_existing);
+  auto manifest = asset.manifest;
+  manifest["bindings"]["light"]["site"] = {0.25, 0.25, 12};
+  std::ofstream(dir / "manifest.json") << manifest.dump();
+  const auto imported =
+      read_asset(f.root / "assets", asset.hash, asset.canonical_params, f.pins, .02f);
+  require(imported.manifest["bindings"]["light"]["site"] == nlohmann::json::array({.25, .25, 0}),
+          "import exposes the measured site to simulation and spectators");
+  manifest["lods"][0]["triangles"] = 0;
+  std::ofstream(dir / "manifest.json") << manifest.dump();
+  const auto empty =
+      read_asset(f.root / "assets", asset.hash, asset.canonical_params, f.pins, .02f);
+  require(!empty.manifest["bindings"].contains("light"),
+          "empty assemblies in old saves do not emit");
+}
 void models_and_variants() {
   Fixture f;
   amber::catalog::State catalog_state;
@@ -195,8 +247,11 @@ void topology_changing_variants() {
     import_asset(assets, std::move(child));
   };
   part(base, "old_leaf", 2);
+  base.manifest["parts"]["second_leaf"] = base.manifest["parts"]["old_leaf"];
   part(changed, "new_leaf", 3);
   part(changed, "knob", 0.5);
+  // An identical part shares the first one's asset under its own name.
+  changed.manifest["parts"]["twin"] = changed.manifest["parts"]["knob"];
   const auto base_hash = base.hash, changed_hash = changed.hash, empty_hash = no_parts.hash;
   import_asset(assets, std::move(base));
   import_asset(assets, std::move(changed));
@@ -207,17 +262,22 @@ void topology_changing_variants() {
   submission.created_s = 42;
   submission.text = {"assembly", {}, {}};
   auto registered = submit_model(models, texts, settings, assets, scripts, f.terms, submission);
+  require(registered.parts.at("old_leaf") == registered.parts.at("second_leaf") &&
+              models.rows.size() == 3,
+          "default assembly allocates one model for its two named leaves");
   auto variant = add_variant(catalog_state, catalog_state, settings, f.terms, registered.root,
                              changed_hash, "{\"height\":2.0}");
   const auto &parts = part_models(models, params, registered.root, variant);
-  require(parts.size() == 2 && parts.contains("new_leaf") && parts.contains("knob") &&
-              !parts.contains("old_leaf"),
+  require(parts.size() == 3 && parts.contains("new_leaf") && parts.contains("knob") &&
+              parts.contains("twin") && !parts.contains("old_leaf"),
           "parameter block supports added and removed part names");
   require(part_models(models, params, registered.root, 0).contains("old_leaf"),
           "default topology stays independent of variant");
   require(models.rows[parts.at("new_leaf")].author == 17 &&
               models.rows[parts.at("knob")].created_s == 42,
           "variant child identities retain original model attribution");
+  require(parts.at("twin") == parts.at("knob") && models.rows[parts.at("knob")].part_name == "knob",
+          "two named placements share one child model");
   require(assets.rows.at(resolve_asset(models, params, registered.root, variant).hash).volume == 0,
           "logical root transition preserves zero measured root mass");
   auto empty = add_variant(catalog_state, catalog_state, settings, f.terms, registered.root,
@@ -367,8 +427,85 @@ void presentation_role_validation() {
   resolve_manifest_terms(prepared, f.terms);
 }
 } // namespace
+// Write a declared part of an assembly already on disk, as a bake would.
+Hash part_on_disk(Fixture &f, const Asset &parent, const std::string &name) {
+  std::string identity = parent.hash;
+  identity.push_back('\0');
+  identity += "part";
+  identity.push_back('\0');
+  identity += name;
+  const auto hash = sha256(identity);
+  const auto from = f.root / "assets" / parent.hash, to = f.root / "assets" / hash;
+  std::filesystem::create_directories(to);
+  for (const auto &entry : std::filesystem::directory_iterator(from))
+    std::filesystem::copy_file(entry.path(), to / entry.path().filename(),
+                               std::filesystem::copy_options::overwrite_existing);
+  auto manifest = parent.manifest;
+  manifest["hash"] = hash;
+  manifest["parent_asset"] = parent.hash;
+  manifest["part_name"] = name;
+  std::ofstream(to / "manifest.json") << manifest.dump();
+  auto root = nlohmann::json::parse(std::ifstream(from / "manifest.json"));
+  root["parts"][name] = {{"asset", hash}, {"position", {0, 0, 0}}, {"rotation", {0, 0, 0, 1}}};
+  std::ofstream(from / "manifest.json") << root.dump();
+  return hash;
+}
+void bake_upgrade_migration() {
+  Fixture f;
+  const std::string canonical = "{\"height\":1.0}";
+  f.pins.bake = "old-bake";
+  const auto old_root = f.asset("assembly source", canonical, 1, 0);
+  const auto old_leaf = part_on_disk(f, old_root, "leaf");
+  const auto stranded = f.asset("source that no longer bakes", canonical, 1, 0);
+  f.pins.bake = "test-bake";
+  const auto new_root = f.asset("assembly source", canonical, 1, 0);
+  const auto new_leaf = part_on_disk(f, new_root, "leaf");
+  const auto new_twin = part_on_disk(f, new_root, "twin");
+  require(new_root.hash != old_root.hash && new_leaf != old_leaf,
+          "a bake upgrade gives the same source new identities");
+  amber::catalog::State state;
+  ObjectState world;
+  react::ModelSettings settings;
+  auto &models = state.models;
+  const auto model = [&](ModelId id, const Hash &asset, std::string part_name) {
+    Model row;
+    row.id = id;
+    row.asset = asset;
+    row.part_name = std::move(part_name);
+    row.canonical_params = canonical;
+    models.rows.push_back(std::move(row));
+  };
+  model(1, old_root.hash, "");
+  models.rows.back().parts = {{"leaf", 2}, {"twin", 2}};
+  model(2, old_leaf, "leaf");
+  model(3, stranded.hash, "");
+  state.model_text.rows[2] = {"Light", "Etched glass", {}};
+  settings.rows[2][9] = Value(12.0);
+  const auto placed = lifecycle::instantiate(
+      world.objects, world.parts, world.declared_parts,
+      {1, 0, 8, {{"leaf", 2, 8, {}, {}}, {"twin", 2, 8, {3, 0, 0}, {}}}}, {});
+  auto &assets = state.assets;
+  restore_assets(state, world, settings, f.terms, f.pins, f.root / "assets");
+  require(models.rows[1].asset == new_root.hash && models.rows[2].asset == new_leaf &&
+              assets.rows.contains(new_root.hash) && assets.rows.contains(new_leaf),
+          "restore moves an assembly and its parts onto the rebake");
+  const auto twin = models.rows[1].parts.at("twin");
+  require(twin != 2 && models.rows[twin].asset == new_twin &&
+              state.model_text.rows.at(twin) == state.model_text.rows.at(2) &&
+              settings.rows.at(twin) == settings.rows.at(2) &&
+              world.objects.model[placed.objects.back().slot()] == twin,
+          "a later bake can split a shared leaf, retaining its placement and defaults");
+  require(models.rows[3].asset == stranded.hash &&
+              assets.rows.at(stranded.hash).manifest.at("bake_version") == "old-bake",
+          "an assembly with no rebake keeps its old asset");
+  std::ofstream(f.root / "assets" / stranded.hash / "source.py") << "tampered";
+  rejects([&] { current_bake(f.root / "assets", stranded.hash, canonical, f.pins); },
+          "a changed old source still maps to a rebake");
+}
 int main() {
+  emitting_face();
   models_and_variants();
+  bake_upgrade_migration();
   topology_changing_variants();
   registry_roundtrip();
   script_worker_and_artifact();

@@ -20,7 +20,7 @@ const assets = resolve(
   process.env.AMB_TEST_ASSETS || join(root, ".cache/benchmark-assets"),
 );
 const hashes = existsSync(assets)
-  ? readdirSync(assets).filter((h) => existsSync(join(assets, h, "lod2.glb")))
+  ? readdirSync(assets).filter((h) => existsSync(join(assets, h, "pack2.bin")))
   : [];
 if (!externalURL && !hashes.length)
   throw Error(
@@ -177,7 +177,7 @@ wss.on("connection", (ws) => {
               },
             },
           ],
-          world: { ambient_lux: 85 },
+          world: { ambient_lux: 85, sun_direction: [0, -0.6, 0.8] },
         }),
       );
       ws.send(
@@ -192,17 +192,37 @@ wss.on("connection", (ws) => {
         }),
       );
       ws.send(keyframe());
-    } else if (m.t === "inspect")
+    } else if (m.t === "assets") {
+      // The server's descriptions (S6.2), built from the stored manifests as read_assets does.
+      const found = {};
+      for (const name of m.hashes) {
+        const manifest = JSON.parse(
+          readFileSync(join(assets, name, "manifest.json")),
+        );
+        found[name] = {
+          geometry: manifest.geometry_hash,
+          pack: manifest.parent_asset || name,
+          bounds: manifest.bounds,
+          triangles: manifest.lods.map((lod) => lod.triangles),
+          bindings: manifest.bindings,
+        };
+      }
+      ws.send(
+        JSON.stringify({ t: "assets", id: m.id, ok: true, assets: found, unknown: [] }),
+      );
+    } else if (m.t === "inspect") {
+      const manifest = JSON.parse(
+        readFileSync(join(assets, hash, "manifest.json")),
+      );
       ws.send(
         JSON.stringify({
           t: "inspection",
           id: m.id,
-          measured: JSON.parse(
-            readFileSync(join(assets, hash, "manifest.json")),
-          ),
+          measured: { size_m: manifest.size, volume_m3: manifest.volume },
           says: { name: "Actual baked artifact" },
         }),
       );
+    }
     else if (m.t === "events")
       ws.send(
         JSON.stringify({

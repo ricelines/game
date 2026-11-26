@@ -6,6 +6,11 @@ STEP_HZ = 20
 STEP_MARGIN_MS = 5
 PHASE_AVERAGE_STEPS = 20
 
+[sun]
+DAY_SECONDS = 14400
+LATITUDE_DEG = 25.04 # Kunming, in local apparent solar time
+UPDATE_SECONDS = 5
+
 [scripts]
 HANDLER_MS = 5
 SCRIPT_KB = 4096
@@ -26,8 +31,9 @@ CONTROL_MAX = 1048576
 SEND_SOFT = 262144
 SEND_HARD = 4194304
 CELL_M = 32
-ENTER_CELLS = 2
-LEAVE_CELLS = 3
+# Keep 256 m around the spectator's focus in view, plus one cell before unloading.
+ENTER_CELLS = 8
+LEAVE_CELLS = 9
 REPL_EVERY = 2
 REPL_DELAY_MS = 150
 
@@ -47,13 +53,14 @@ MOVING_M_S = 0.1
 FAR_SOURCE_LUX = 0.1
 # Candidate source/subscribed sample indexing; intensity itself is never cached.
 LIGHT_CELL_M = 8.0
+LIGHT_SITE_MARGIN_M = 0.02 # maximum distance from the emitting mesh
 LIGHT_SOURCE_RADIUS_M = 0.05 # finite near-source photometric denominator; asset may override
 
 [body]
 SWING_SPEED = 6.0
 
 [bake]
-BAKE_VERSION = "ambergris-bake-6"
+BAKE_VERSION = "ambergris-bake-10"
 BAKE_S = 20
 BAKE_MB = 2048
 MODEL_MAX_M = 256.0
@@ -65,8 +72,10 @@ INTERIOR_MIN_M3 = 1.0
 INTERIOR_CELLS_MAX = 16777216
 LINEAR_TOLERANCE_M = 0.001
 RELATIVE_TOLERANCE = 0.002
+ANGULAR_TOLERANCE_RAD = 0.6
 LOD_RATIOS = [1.0, 0.4, 0.1]
 LOD_RELATIVE_ERROR = 0.02
+LOD_PROJECTED_AREA_ERROR = 0.15
 CONVEX_POINTS_MAX = 64
 STAIR_RISE_MIN_M = 0.12
 STAIR_RISE_MAX_M = 0.20
@@ -74,6 +83,9 @@ STAIR_RUN_MIN_M = 0.25
 STAIR_WIDTH_MIN_M = 0.8
 SUPPORT_AREA_MIN_M2 = 0.01
 SUPPORT_NORMAL_MAX_DEG = 10.0
+IMAGE_MAX_BYTES = 8388608 # a published surface image; the starter paving is 4 MB
+IMAGE_MAX_PX = 4096
+IMAGE_BASIS_QUALITY = 128 # Basis ETC1S level of viewers' copies of a published image (S8.5)
 
 [permissions]
 MAILBOX_MAX = 100
@@ -113,12 +125,13 @@ WIKI_BOOTSTRAPS = 1000
 [space]
 # Physical world constants and engine capacity; authored body speed/strength stay in content.
 GRAVITY_M_S2 = [0.0, 0.0, -9.81]
-MAX_BODIES = 8192
+MAX_BODIES = 16384
 # Crowd capacity is independent of the number of static world colliders.
 MAX_CHARACTERS = 1024
-MAX_BODY_PAIRS = 65536
-MAX_CONTACTS = 32768
-TEMP_BYTES = 16777216
+MAX_BODY_PAIRS = 131072
+MAX_CONTACTS = 65536
+# Match the scratch space used by the hosted world at this body capacity.
+TEMP_BYTES = 67108864
 CONTACT_SLOP_M = 0.015
 SWEEP_SKIN_M = 0.01
 CROWD_CORRECTION_M = 0.2
@@ -154,7 +167,7 @@ WORKERS = 2
 CROWD_OPTIMIZE_RADIUS_MULTIPLIER = 30.0
 
 [land]
-STREET_WIDTH_M = 100
+STREET_WIDTH_M = 48
 PORT_SPACING_M = 1000
 BLOCK_M = 72
 WAY_M = 8
@@ -162,3 +175,5 @@ LOT_FRONT_M = 16
 LOT_MIN_M = 4
 TERRAIN_TILE_M = 256
 POOL_LOTS_MIN = 4
+SURVEY_MAX_SPAN_M = 2048
+SURVEY_MAX_PLOTS = 64

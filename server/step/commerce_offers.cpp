@@ -94,7 +94,7 @@ step::NativeCompletion offer(amber::perm::State &perm_state, amber::ObjectState 
                           {{"offer", offered.offer}, {"price", call.arguments.at("price")}});
   return out;
 }
-step::NativeCompletion offer_plot(perm::State &state, const NativeCall &call) {
+step::NativeCompletion offer_plot(perm::State &state, const NativeCall &call, bool architect) {
   const auto id = call.arguments.at("plot").get<PlotId>();
   const auto buyer = call.arguments.contains("buyer")
                          ? commerce_detail::player_id(call.arguments.at("buyer"), state.players)
@@ -104,7 +104,7 @@ step::NativeCompletion offer_plot(perm::State &state, const NativeCall &call) {
                             : 0;
   const auto offered = perm::offer_plot(state, commerce_detail::actor(call), id,
                                         call.arguments.at("price").get<std::int64_t>(), buyer,
-                                        duration ? call.step + duration : 0, call.step);
+                                        duration ? call.step + duration : 0, call.step, architect);
   if (!offered)
     return commerce_detail::denied(offered.reason, "transfer", "plot:" + std::to_string(id));
   auto out = commerce_detail::result(
@@ -163,7 +163,7 @@ step::NativeCompletion offers(const perm::Offers &offers, const perm::Players &p
 step::NativeCompletion accept(amber::perm::State &perm_state, amber::ObjectState &objects_state,
                               space::State &space_state, const DeliveryTargets &delivery,
                               const amber::Settings &settings, const step::NativeCall &call,
-                              TermId plot_changed) {
+                              TermId plot_changed, const net::Profiles &profiles) {
   const auto &space = space_state.space;
   const auto mailbox_max = settings.mailbox_max;
   auto &offers = perm_state.offers;
@@ -194,18 +194,16 @@ step::NativeCompletion accept(amber::perm::State &perm_state, amber::ObjectState
   if (row.plot) {
     const auto seller = row.seller;
     const auto plot = row.plot;
+    const bool left_pool = perm_state.plots.rows[plot].auction_pool;
     const auto holders = perm::plot_holders(perm_state.plots.rows[plot], grants, call.step);
     const auto bounds = perm_state.plots.rows[plot].bounds;
     const auto area = (bounds[2] - bounds[0]) * (bounds[3] - bounds[1]);
-    const auto bought =
-        perm::accept_plot(perm_state, {commerce_detail::actor(call), beneficiary, payer, {}, false},
-                          id, max_price, call.step);
+    const auto bought = perm::accept_plot(
+        perm_state, {commerce_detail::actor(call), beneficiary, payer, {}, false}, id, max_price,
+        call.step, commerce_detail::architect(profiles, row.maker));
     if (!bought)
       return commerce_detail::denied(bought.reason, "accept", "offer:" + std::to_string(id),
                                      seller);
-    const auto before_survey = perm_state.plots.rows.size();
-    if (!seller)
-      fill_pool(perm_state, space_state, settings.land);
     auto out = commerce_detail::result(
         true, {{"plot", plot}, {"owner", "p:" + std::to_string(beneficiary)}});
     if (!bought.revoked.empty())
@@ -222,17 +220,9 @@ step::NativeCompletion accept(amber::perm::State &perm_state, amber::ObjectState
     commerce_detail::plot_changed(
         out, holders, plot_changed, call,
         {"owner", perm::plot_facts(perm_state.plots, plot, settings.land), seller, area});
-    for (std::size_t index = before_survey; index < perm_state.plots.rows.size(); ++index) {
-      const auto &surveyed = perm_state.plots.rows[index];
-      if (surveyed.kind != perm::PlotKind::Lot)
-        continue;
-      const auto recipients = perm::plot_holders(surveyed, grants, call.step);
-      const auto &b = surveyed.bounds;
-      commerce_detail::plot_changed(out, recipients, plot_changed, call,
-                                    {"owner",
-                                     perm::plot_facts(perm_state.plots, surveyed.id, settings.land),
-                                     0, (b[2] - b[0]) * (b[3] - b[1])});
-    }
+    if (left_pool)
+      commerce_detail::refill_pool(out, objects_state, perm_state, space_state, settings.land,
+                                   plot_changed, call);
     return out;
   }
   const auto item = commerce_detail::goods(identity, parts, declared_parts, authority, limits,
@@ -269,8 +259,8 @@ step::NativeCompletion accept(amber::perm::State &perm_state, amber::ObjectState
   return out;
 }
 step::NativeCompletion cancel_offer(amber::perm::State &perm_state,
-                                    amber::ObjectState &objects_state,
-                                    const step::NativeCall &call) {
+                                    amber::ObjectState &objects_state, const step::NativeCall &call,
+                                    bool architect) {
   auto &offers = perm_state.offers;
   auto flags = amber::permission_flags(objects_state.objects);
 
@@ -286,7 +276,7 @@ step::NativeCompletion cancel_offer(amber::perm::State &perm_state,
     const auto &plot = perm_state.plots.rows.at(row.plot);
     const auto allowed = perm::check_land(commerce_detail::actor(call), perm::LandVerb::Transfer,
                                           plot, perm_state.players, perm_state.grants, call.step);
-    if (!allowed)
+    if (!allowed && !(architect && !plot.owner && row.maker == commerce_detail::actor(call)))
       return commerce_detail::denied(allowed.reason, "transfer",
                                      "plot:" + std::to_string(row.plot));
     perm::close_offer(offers, offers.rows[id]);

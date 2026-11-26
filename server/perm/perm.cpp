@@ -9,6 +9,8 @@
 namespace amber::perm {
 void set_plot_owner(Plots &plots, PlotId id, PlayerId owner) {
   auto &plot = plots.rows[id];
+  if (owner)
+    plot.auction_pool = false;
   if (const auto previous = plots.by_owner.find(plot.owner); previous != plots.by_owner.end()) {
     auto &ids = previous->second;
     const auto found = std::ranges::lower_bound(ids, id);
@@ -137,36 +139,36 @@ const Offer *plot_offer(const Offers &offers, PlotId plot, Step now, PlayerId ca
              ? &offer
              : nullptr;
 }
-namespace {
-// S13.1's layout fixes every way, so a lot's frontage follows from its bounds:
-// the Street, a back way along x (the previous block's or its own), else an alley.
-std::string_view frontage(const Plot &plot, const LandSettings &s) {
-  if (plot.kind != PlotKind::Lot)
-    return "none";
-  const auto &b = plot.bounds;
-  const float half = s.street_width_m / 2;
-  // Mirror the south side so that y grows away from the Street.
-  const float near = b[1] >= 0 ? b[1] : -b[3];
-  const float far = b[1] >= 0 ? b[3] : -b[1];
-  if (near == half)
-    return "street";
-  const auto block_edge = [&](float y) {
-    const float k = (y - half) / s.block_m;
-    return k >= 1 && k == std::floor(k);
-  };
-  if (block_edge(near) || block_edge(far + s.way_m))
-    return "back way";
-  const float column = std::floor(b[0] / s.block_m) * s.block_m;
-  if (b[0] == column + s.way_m || b[2] == column + s.block_m)
-    return "alley";
-  return "none";
+float shared_edge_m(const std::array<float, 4> &a, const std::array<float, 4> &b) {
+  if (a[1] == b[3] || a[3] == b[1])
+    return std::max(0.0f, std::min(a[2], b[2]) - std::max(a[0], b[0]));
+  if (a[0] == b[2] || a[2] == b[0])
+    return std::max(0.0f, std::min(a[3], b[3]) - std::max(a[1], b[1]));
+  return 0;
 }
-} // namespace
+std::string_view public_frontage(const Plots &plots, const std::array<float, 4> &b,
+                                 float minimum_m) {
+  std::string_view fronts = "none";
+  for (const auto id : plots_touching(plots, b)) {
+    const auto &way = plots.rows[id];
+    const auto edge = shared_edge_m(b, way.bounds);
+    if (way.kind == PlotKind::Lot || edge <= 0 || edge < minimum_m)
+      continue;
+    if (way.kind == PlotKind::Street)
+      return "street";
+    if (b[1] == way.bounds[3] || b[3] == way.bounds[1])
+      fronts = "back way";
+    else if (fronts == "none")
+      fronts = "alley";
+  }
+  return fronts;
+}
 PlotFacts plot_facts(const Plots &plots, PlotId id, const LandSettings &land) {
   const auto &plot = plots.rows.at(id);
   const auto &b = plot.bounds;
   const auto port_spacing_m = land.port_spacing_m;
-  const auto fronts = frontage(plot, land);
+  const auto fronts =
+      plot.kind != PlotKind::Lot ? "none" : public_frontage(plots, b, land.lot_min_m);
   const auto port = std::int64_t(std::round((b[0] + b[2]) / (2 * port_spacing_m)));
   return {plot.id,
           plot.owner,
@@ -175,7 +177,8 @@ PlotFacts plot_facts(const Plots &plots, PlotId id, const LandSettings &land) {
           port,
           port * port_spacing_m,
           bool(plot.preset & (Rights{1} << unsigned(LandVerb::Enter))),
-          bool(plot.preset & (Rights{1} << unsigned(LandVerb::Build)))};
+          bool(plot.preset & (Rights{1} << unsigned(LandVerb::Build))),
+          plot.auction_pool};
 }
 nlohmann::json plot_record(const Plots &plots, const Grants &grants, PlotId id,
                            const LandSettings &land, Step now, const Offer *offer) {
@@ -198,6 +201,7 @@ nlohmann::json plot_record(const Plots &plots, const Grants &grants, PlotId id,
   Json result = {{"plot", id},
                  {"kind", plot_kind_names[static_cast<unsigned>(plot.kind)]},
                  {"owner", "p:" + std::to_string(plot.owner)},
+                 {"auction_pool", plot.auction_pool},
                  {"bounds", b},
                  {"open", facts.open},
                  {"build_open", facts.build_open},
@@ -313,8 +317,9 @@ std::string_view reason_text(Reason reason) {
                                     "stale goods",
                                     "not a participant",
                                     "not present",
-                                    "price changed"};
-  static_assert(names.size() == static_cast<std::size_t>(Reason::PriceChanged) + 1);
+                                    "price changed",
+                                    "public fixtures are exempt from automatic return"};
+  static_assert(names.size() == static_cast<std::size_t>(Reason::ProtectedGoods) + 1);
   return names[static_cast<std::size_t>(reason)];
 }
 namespace {
@@ -637,12 +642,11 @@ Reason validate_grant(const Grants &grants, const Players &players, const GrantR
     return Reason::UnknownHolder;
   if (!request.verbs)
     return Reason::InvalidScope;
-  const Rights scope_mask = request.scope.kind == ScopeKind::Avatar ? Rights{3}
-                            : request.scope.kind == ScopeKind::Plot ? Rights{31}
-                            : request.scope.kind == ScopeKind::AllLand
-                                ? (all_rights | (Rights{31} << 8))
-                            : monetary(request.scope) ? Rights{1}
-                                                      : all_rights;
+  const Rights scope_mask = request.scope.kind == ScopeKind::Avatar    ? Rights{3}
+                            : request.scope.kind == ScopeKind::Plot    ? Rights{31}
+                            : request.scope.kind == ScopeKind::AllLand ? all_land_rights
+                            : monetary(request.scope)                  ? Rights{1}
+                                                                       : all_rights;
   if (request.verbs & ~scope_mask)
     return Reason::InvalidScope;
   if (grants.by_key.contains({request.holder, request.scope}))
@@ -1095,6 +1099,8 @@ std::vector<GrantId> join_plots(State &state, PlotId a, PlotId b) {
   left.bounds = {std::min(l[0], r[0]), std::min(l[1], r[1]), std::max(l[2], r[2]),
                  std::max(l[3], r[3])};
   index_cells(state.plots, a);
+  left.auction_pool = left.auction_pool && right.auction_pool;
+  right.auction_pool = false;
   right.id = 0;
   set_plot_owner(state.plots, b, 0);
   const auto found = state.grants.by_plot.find(b);
@@ -1138,14 +1144,21 @@ OfferResult offer(amber::perm::State &perm_state, PermissionFlags flags, Holder 
   return {Reason::Allowed, id, {{goods.object, {}, true}}};
 }
 
+static Decision sale_authority(const State &state, Holder actor, const Plot &plot, Step now,
+                               bool architect) {
+  if (!plot.owner && actor.kind == HolderKind::Player)
+    return {architect && actor.id && actor.id < state.players.rows.size() ? Reason::Allowed
+                                                                          : Reason::MissingRight};
+  return check_land(actor, LandVerb::Transfer, plot, state.players, state.grants, now);
+}
+
 OfferResult offer_plot(State &state, Holder actor, PlotId id, std::int64_t price, PlayerId buyer,
-                       Step expiry, Step now) {
+                       Step expiry, Step now, bool architect) {
   if (!id || id >= state.plots.rows.size() || state.plots.rows[id].id != id ||
       state.plots.rows[id].kind != PlotKind::Lot)
     return {Reason::InvalidScope, 0, {}};
   const auto &plot = state.plots.rows[id];
-  const auto permission =
-      check_land(actor, LandVerb::Transfer, plot, state.players, state.grants, now);
+  const auto permission = sale_authority(state, actor, plot, now, architect);
   if (!permission)
     return {permission.reason, 0, {}};
   if (price < 0)
@@ -1178,7 +1191,7 @@ Reason set_offer_price(Offers &offers, Holder actor, OfferId id, std::int64_t pr
   return Reason::Allowed;
 }
 SwapResult accept_plot(State &state, const Buyer &buyer, OfferId id, std::int64_t max_price,
-                       Step now) {
+                       Step now, bool maker_architect) {
   if (!id || id >= state.offers.rows.size() || !state.offers.rows[id].live ||
       state.offers.rows[id].trade)
     return {Reason::OfferGone, {}, {}};
@@ -1196,8 +1209,7 @@ SwapResult accept_plot(State &state, const Buyer &buyer, OfferId id, std::int64_
   const auto &plot = state.plots.rows[row.plot];
   if (plot.id != row.plot || plot.owner != row.seller)
     return {Reason::StaleGoods, {}, {}};
-  const auto permission =
-      check_land(row.maker, LandVerb::Transfer, plot, state.players, state.grants, now);
+  const auto permission = sale_authority(state, row.maker, plot, now, maker_architect);
   if (!permission)
     return {permission.reason, {}, {}};
   if (row.price) {
@@ -1349,6 +1361,13 @@ SwapResult give(amber::perm::State &perm_state, amber::ObjectState &objects_stat
 
 SwapResult return_goods(State &state, const ReturnRequest &request, Step now) {
   const auto &goods = request.goods;
+  if (request.actor.kind == HolderKind::Script || request.forced) {
+    const auto protected_goods = [&](const Target &item) {
+      return item.owner == 0 || (item.group != 0 && item.group == request.public_works_group);
+    };
+    if (protected_goods(goods) || std::ranges::any_of(request.parts, protected_goods))
+      return {Reason::ProtectedGoods, {}, {}};
+  }
   if (!request.forced) {
     if (goods.flags & Body)
       return {Reason::NotGoods, {}, {}};

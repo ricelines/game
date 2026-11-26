@@ -11,6 +11,7 @@ void layout_and_pool() {
   space::State world(settings.space, settings.light_cell_m);
   auto land = settings.land;
   land.way_group = 1;
+  land.street_width_m = 100;
   step::fill_pool(permissions, world, land);
   const auto &plots = permissions.plots.rows;
   require(plots.size() == 12, "one forage block creates three ways and eight lots");
@@ -63,6 +64,105 @@ void layout_and_pool() {
       space::ensure_terrain(rebuilt, plot.bounds);
   require(rebuilt.terrain == world.terrain, "restored plots rebuild the same terrain tiles");
 }
+void restored_land_follows_width() {
+  const auto settings = read_settings(AMBER_CONFIG_PATH);
+  perm::State permissions;
+  space::State world(settings.space, settings.light_cell_m);
+  ObjectState objects;
+  step::State runtime;
+  auto land = settings.land;
+  land.street_width_m = 100;
+  land.way_group = 1;
+  step::survey_block(permissions, world, land, {0, 1});
+  step::survey_block(permissions, world, land, {0, -1});
+  perm::set_plot_owner(permissions.plots, 4, 2);
+  const auto north = create(
+      objects.objects,
+      {.position = {16, 60, 0}, .rotation = {}, .model = 1, .owner = 2, .plot = 4, .parent = {}});
+  const auto part = create(objects.objects, {.position = {16, 61, 2},
+                                             .rotation = {},
+                                             .model = 2,
+                                             .owner = 2,
+                                             .plot = 4,
+                                             .parent = north});
+  objects.parts.set(north.slot(), std::vector<lifecycle::NamedPart>{{"roof", part}});
+  const auto south =
+      create(objects.objects, {.position = {16, -60, 0}, .rotation = {}, .model = 1, .parent = {}});
+  const auto entrance =
+      create(objects.objects, {.position = {16, 49, 0}, .rotation = {}, .model = 1, .parent = {}});
+  const auto station =
+      create(objects.objects, {.position = {0, -6, 0}, .rotation = {}, .model = 1, .parent = {}});
+  const auto stored =
+      create(objects.objects, {.position = {16, 60, 0}, .rotation = {}, .model = 1, .parent = {}});
+  permissions.players.rows.resize(3);
+  permissions.players.rows[2].inventory.push_back(stored);
+  step::Intent walking{};
+  walking.id = 1;
+  walking.goal = Vec3{18, 62, 0};
+  runtime.intents.moving[north.bits] = walking;
+  land.street_width_m = 48;
+  require(step::apply_street_width(objects, permissions, runtime, land), "land width changes");
+  require(permissions.plots.rows[4].bounds == std::array<float, 4>{8, 24, 24, 56},
+          "front plot directly abuts narrowed Street");
+  require(permissions.plots.rows[4].owner == 2, "relayout preserves ownership");
+  require(perm::plot_at(permissions.plots, {16, 25, 0})->id == 4,
+          "spatial index follows relocated plot");
+  require(objects.objects.position[north.slot()].y == 34 &&
+              objects.objects.position[part.slot()].y == 35 &&
+              objects.objects.position[south.slot()].y == -34,
+          "buildings, parts and southern objects move together");
+  require(objects.objects.position[entrance.slot()].y == 23,
+          "entrance fixtures follow their frontage onto the new Street edge");
+  require(objects.objects.position[station.slot()].y == -6 &&
+              objects.objects.position[stored.slot()].y == 60,
+          "station and stored inventory stay in place");
+  require(std::get<Vec3>(runtime.intents.moving[north.bits].goal).y == 36,
+          "pending walking destination follows land");
+  require(!step::apply_street_width(objects, permissions, runtime, land),
+          "subsequent restart does not move land twice");
+  land.street_width_m = 48;
+  step::survey_block(permissions, world, land, {1, 1});
+  require(perm::plot_at(permissions.plots, {80, 25, 0})->bounds[1] == 24,
+          "new surveys use the same frontage");
+}
+void planned_routes_leave_room_for_large_sites() {
+  const auto settings = read_settings(AMBER_CONFIG_PATH);
+  auto land = settings.land;
+  land.way_group = 1;
+  perm::State permissions;
+  space::State world(settings.space, settings.light_cell_m);
+  step::fill_pool(permissions, world, land);
+  const auto layout = nlohmann::json::parse(R"([
+    {"kind":"lot", "bounds":[8,120,392,440]},
+    {"kind":"alley", "bounds":[8,112,392,120]},
+    {"kind":"alley", "bounds":[8,96,16,112]}
+  ])");
+  const auto start = permissions.plots.rows.size();
+  try {
+    auto detached = layout;
+    detached.erase(2);
+    step::survey_layout(permissions, world, land, detached);
+    require(false, "a disconnected public way should be refused");
+  } catch (const std::invalid_argument &) {
+  }
+  require(permissions.plots.rows.size() == start, "invalid layout added some parcels");
+  const auto ids = step::survey_layout(permissions, world, land, layout);
+  const auto large = perm::plot_facts(permissions.plots, ids.front(), land);
+  require(large.fronts == "back way" && large.owner == 0 && large.auction_pool &&
+              perm::plot_at(permissions.plots, {380, 427, 0})->id == large.id,
+          "large parcel keeps public frontage and spans several survey cells");
+  try {
+    step::survey_layout(permissions, world, land, layout);
+    require(false, "a survey should refuse to overwrite existing parcels");
+  } catch (const std::invalid_argument &) {
+  }
+  for (PlotId id = 4; id <= 11; ++id)
+    perm::set_plot_owner(permissions.plots, id, 2);
+  step::fill_pool(permissions, world, land);
+  require(permissions.plots.rows.size() > start + ids.size() &&
+              perm::plot_at(permissions.plots, {380, 427, 0})->id == large.id,
+          "large parcel neither counts as starter stock nor gets subdivided for it");
+}
 void terrain_supports_bodies_and_navigation() {
   testspace::Scene scene;
   space::add_terrain(scene.space_state, 0, 0);
@@ -88,6 +188,8 @@ void terrain_supports_bodies_and_navigation() {
 int main() {
   try {
     layout_and_pool();
+    restored_land_follows_width();
+    planned_routes_leave_room_for_large_sites();
     terrain_supports_bodies_and_navigation();
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

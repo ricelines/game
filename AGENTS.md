@@ -73,6 +73,8 @@ do not justify versions on ordinary mutable rows.
 
 ## Working practice
 
+- The hosted world lives in `$AMB_HOME` (default /var/lib/ambergris). Never write,
+  move or delete anything there; change it only through `deploy/host.sh`.
 - Work only in this repository. Never read .env or potentially secret-containing
   files without permission. Do not put credentials or runtime keys into Git.
 - Authorized OpenAI calls use /home/dev/.local/bin/with-openai-key. Never print,

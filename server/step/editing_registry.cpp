@@ -140,7 +140,8 @@ define_material(const step::NativeCall &call, std::span<const std::string> roles
     }
     if (affected.contains(values.density))
       for (const auto &term : values.terms.rows)
-        if (term.kind == react::Kind::Quantity && term.source == react::Source::Measured &&
+        if (term.kind == react::Kind::Quantity &&
+            (term.source == react::Source::Measured || react::measured_default(term)) &&
             term.measurement == react::MeasurementRole::Mass)
           affected.insert(term.id);
     std::vector<Handle> objects;

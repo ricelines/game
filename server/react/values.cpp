@@ -31,7 +31,8 @@ ValueRead value_read(const ObjectState &objects, const catalog::State &catalog,
           react.relations,
           react.runtime_measurements,
           binding("density"),
-          binding("capacity")};
+          binding("capacity"),
+          binding("mass")};
 }
 
 namespace {
@@ -103,9 +104,15 @@ Answer read_state(const Properties &props, const Processes &processes, Handle h,
     return {true, *v};
   return {};
 }
-Answer read_setting(const InstanceSettings &instance, const ModelSettings &models,
-                    const PlotSettings &plots, const WorldSettings &world, Handle h, ModelId model,
-                    PlotId plot, TermId term) {
+Value WorldSettings::effective(TermId term, const Value &authored) const {
+  if (term == daylight_term && daylight_term)
+    return Value(authored.numeric() * std::max(0.f, sun_direction.z));
+  return authored;
+}
+namespace {
+Answer authored_setting(const InstanceSettings &instance, const ModelSettings &models,
+                        const PlotSettings &plots, const WorldSettings &world, Handle h,
+                        ModelId model, PlotId plot, TermId term) {
   if (const auto *v = column(instance.columns, term, h))
     return {true, *v};
   if (auto it = models.rows.find(model); it != models.rows.end())
@@ -115,6 +122,15 @@ Answer read_setting(const InstanceSettings &instance, const ModelSettings &model
     if (auto value = lookup(it->second, term); value.present)
       return value;
   return lookup(world.values, term);
+}
+} // namespace
+Answer read_setting(const InstanceSettings &instance, const ModelSettings &models,
+                    const PlotSettings &plots, const WorldSettings &world, Handle h, ModelId model,
+                    PlotId plot, TermId term) {
+  auto answer = authored_setting(instance, models, plots, world, h, model, plot, term);
+  if (answer.present)
+    answer.value = world.effective(term, answer.value);
+  return answer;
 }
 Handle shared_subject(const SharedColumns &shared, const RelationsRead &relations, Handle object,
                       const Term &term) {
@@ -138,6 +154,39 @@ Answer read_runtime_measurement(const RuntimeMeasurements &measurements, FactKey
   auto it = measurements.values.find(key);
   return it == measurements.values.end() ? Answer{} : Answer{true, it->second};
 }
+Answer read_measured(const ValueRead &v, Handle object, const Term &term) {
+  const auto slot = object.slot();
+  if (term.measurement == MeasurementRole::Runtime)
+    return read_runtime_measurement(v.runtime, {object, term.id});
+  if (term.measurement == MeasurementRole::Mass) {
+    const auto &rows = v.params[slot] ? v.assets.parameter_rows : v.assets.rows;
+    auto asset = rows.find(v.params[slot] ? v.params[slot] : v.identity.model[slot]);
+    if (asset == rows.end() || !v.density || v.density >= v.terms.rows.size())
+      return {};
+    auto density = read_intrinsic(v.materials, v.identity.material[slot], v.terms.rows[v.density]);
+    return density.present
+               ? Answer{true, Value(read_mass(asset->second.volume, density.value.numeric()))}
+               : Answer{};
+  }
+  return read_baked(v.assets, v.identity.model[slot], term, v.params[slot]);
+}
+bool measured_default(const Term &term) {
+  return term.source == Source::State && term.measurement != MeasurementRole::Baked;
+}
+bool hold_measured(amber::react::State &react_state, const ValueRead &v, const Term &term,
+                   Handle object) {
+  if (!measured_default(term) || !v.identity.valid(object))
+    return false;
+  auto &props = react_state.properties;
+  size_columns(props, react_state.processes, term.id);
+  if (props[term.id].get(object.slot()) || react_state.processes[term.id].get(object.slot()))
+    return false;
+  const auto measured = read_measured(v, object, term);
+  if (!measured.present)
+    return false;
+  props[term.id].set(object.slot(), measured.value);
+  return true;
+}
 Answer read(const ValueRead &v, Handle object, TermId id, Step now, double hz) {
   if (!v.identity.valid(object) || id == 0 || id >= v.terms.rows.size())
     return {};
@@ -149,22 +198,12 @@ Answer read(const ValueRead &v, Handle object, TermId id, Step now, double hz) {
   case Source::Intrinsic:
     return read_intrinsic(v.materials, v.identity.material[slot], term);
   case Source::Measured:
-    if (term.measurement == MeasurementRole::Runtime)
-      return read_runtime_measurement(v.runtime, {object, id});
-    if (term.measurement == MeasurementRole::Mass) {
-      const auto &rows = v.params[slot] ? v.assets.parameter_rows : v.assets.rows;
-      auto asset = rows.find(v.params[slot] ? v.params[slot] : v.identity.model[slot]);
-      if (asset == rows.end() || !v.density || v.density >= v.terms.rows.size())
-        return {};
-      auto density =
-          read_intrinsic(v.materials, v.identity.material[slot], v.terms.rows[v.density]);
-      return density.present
-                 ? Answer{true, Value(read_mass(asset->second.volume, density.value.numeric()))}
-                 : Answer{};
-    }
-    return read_baked(v.assets, v.identity.model[slot], term, v.params[slot]);
+    return read_measured(v, object, term);
   case Source::State:
-    return read_state(v.properties, v.processes, object, id, now, hz);
+    if (auto held = read_state(v.properties, v.processes, object, id, now, hz);
+        held.present || !measured_default(term))
+      return held;
+    return read_measured(v, object, term);
   case Source::Setting:
     return read_setting(v.instance_settings, v.model_settings, v.plot_settings, v.world_settings,
                         object, v.identity.model[slot], v.plots[slot], id);

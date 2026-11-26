@@ -228,7 +228,7 @@
   {
     "name": "base.mass",
     "kind": "quantity",
-    "source": "measured",
+    "source": "state",
     "dimensions": [
       0,
       1,
@@ -239,7 +239,8 @@
       0,
       0
     ],
-    "description": "mass",
+    "description": "mass; measured from shape and material until matter moves in or out",
+    "conserved": true,
     "measurement": "mass"
   },
   {
@@ -897,7 +898,7 @@
       0,
       0
     ],
-    "description": "daylight"
+    "description": "Local daylight multiplier at full sun. Its effective value follows the solar cycle."
   },
   {
     "name": "base.hand_efficiency",
@@ -1780,7 +1781,7 @@
       0,
       0
     ],
-    "description": "Outdoor ambient light in lux"
+    "description": "Outdoor ambient light in lux at full sun."
   },
   {
     "name": "base.land_base",
@@ -2159,6 +2160,38 @@
     "description": "Seconds between sandbox sweeps."
   },
   {
+    "name": "base.join_architect",
+    "kind": "flag",
+    "source": "setting",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Whether each newly joined player becomes an architect."
+  },
+  {
+    "name": "base.join_money",
+    "kind": "quantity",
+    "source": "setting",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Whole credits root pays each newly joined player."
+  },
+  {
     "name": "base.sandbox_boot",
     "kind": "event",
     "description": "Continue bounded discovery of public sandbox lots."
@@ -2167,5 +2200,285 @@
     "name": "base.sandbox_sweep",
     "kind": "event",
     "description": "Observe sandbox goods and return those whose stay has expired."
+  },
+  {
+    "name": "base.ground_model",
+    "kind": "quantity",
+    "source": "setting",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Model whose surface binding covers the world's terrain; 0 leaves it bare"
+  },
+  {
+    "name": "base.plant",
+    "kind": "material",
+    "source": "intrinsic",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Fresh grass, leaves, stems and flowers."
+  },
+  {
+    "name": "base.soil",
+    "kind": "material",
+    "source": "intrinsic",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Loose mineral and organic ground that can support rooted vegetation."
+  },
+  {
+    "name": "base.moisture",
+    "kind": "quantity",
+    "source": "intrinsic",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Mass fraction of a material that is water."
+  },
+  {
+    "name": "base.carbohydrate",
+    "kind": "quantity",
+    "source": "intrinsic",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Mass fraction of a material that is sugar and starch."
+  },
+  {
+    "name": "base.fibre",
+    "kind": "quantity",
+    "source": "intrinsic",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Mass fraction of a material that is cellulose and hemicellulose."
+  },
+  {
+    "name": "base.lignin",
+    "kind": "quantity",
+    "source": "intrinsic",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Mass fraction of a material that is lignin, which no animal digests."
+  },
+  {
+    "name": "base.protein",
+    "kind": "quantity",
+    "source": "intrinsic",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Mass fraction of a material that is protein."
+  },
+  {
+    "name": "base.fat",
+    "kind": "quantity",
+    "source": "intrinsic",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Mass fraction of a material that is fat and oil."
+  },
+  {
+    "name": "base.grows",
+    "kind": "flag",
+    "source": "intrinsic",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Grows from light, water and air; approved rules regrow it after it is eaten."
+  },
+  {
+    "name": "base.graze",
+    "kind": "action",
+    "source": "state",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Bite a plant. Its rule moves up to amount kilograms of its mass into the grazer, which must accept base.mass.",
+    "inputs": [
+      {
+        "name": "amount",
+        "type": "number",
+        "optional": true
+      }
+    ]
+  },
+  {
+    "name": "base.root_water",
+    "kind": "quantity",
+    "source": "state",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Share of a plant's water need its roots receive, contributed by soil, a reservoir or a mister.",
+    "combine": "sum"
+  },
+  {
+    "name": "base.ground_water",
+    "kind": "quantity",
+    "source": "setting",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Share of a plant's water need open ground supplies where nothing contributes root water."
+  },
+  {
+    "name": "base.growth_lux",
+    "kind": "quantity",
+    "source": "setting",
+    "dimensions": [
+      -2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0
+    ],
+    "description": "Illuminance at which a plant regrows at its full rate."
+  },
+  {
+    "name": "base.regrowth_days",
+    "kind": "quantity",
+    "source": "setting",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Days a fully lit and watered plant takes to regrow from stubble."
+  },
+  {
+    "name": "base.stubble",
+    "kind": "quantity",
+    "source": "setting",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Share of a plant's measured mass a bite cannot take."
+  },
+  {
+    "name": "base.respiration_days",
+    "kind": "quantity",
+    "source": "setting",
+    "dimensions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "description": "Days a living body takes to breathe away food beyond its measured mass."
   }
 ]

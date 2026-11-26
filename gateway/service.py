@@ -47,7 +47,7 @@ async def application(options):
             unavailable = "Sandbox unavailable: " + str(error)
             print(unavailable, flush=True)
     sessions = Sessions(options.world)
-    authoring = Authoring(pool, unavailable)
+    authoring = Authoring(pool, unavailable, options.assets)
     return create_app(sessions, authoring)
 
 

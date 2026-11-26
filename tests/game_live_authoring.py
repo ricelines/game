@@ -89,7 +89,7 @@ class Watcher:
                 }
             )
         )
-        await self.socket.send(json.dumps({"t": "view", "pos": [24, 53, 5]}))
+        await self.socket.send(json.dumps({"t": "view", "pos": [-4, 27, 5]}))
         self.reader = asyncio.create_task(self.receive())
         return self
 
@@ -219,7 +219,7 @@ class Journey:
             if row.get("says", {}).get("name") == "Sliding entrance"
         ]
         require(len(doors) == 1, "actual LOOK did not expose the seed entrance")
-        await self.approach("author", doors[0], [24, 50.3, 0])
+        await self.approach("author", doors[0], [-4, 24.3, 0])
         opened = await self.act("author", "base.open", target=doors[0])
         require(not opened.get("script_errors"), "normal entrance opening failed")
         until = time.monotonic() + 10

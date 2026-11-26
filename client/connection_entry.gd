@@ -11,22 +11,22 @@ var _status: Label
 var _connect_button: Button
 
 
-func setup(initial_mode: String) -> void:
+func setup(initial_mode: String, compact: bool) -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	var panel = PanelContainer.new()
-	panel.custom_minimum_size = Vector2(420, 0)
+	panel.custom_minimum_size = Vector2(300 if compact else 420, 0)
 	panel.add_theme_stylebox_override("panel", UITheme.style(Color(0.035, 0.065, 0.08, 0.98)))
 	add_child(panel)
 	var content = VBoxContainer.new()
 	content.add_theme_constant_override("separation", 14)
 	panel.add_child(content)
 	content.add_child(UITheme.label("Enter the world", 25))
-	content.add_child(
-		UITheme.label(
-			"Paste the spectator key supplied by your world host.", 13, Color(0.55, 0.65, 0.66)
-		)
+	var instructions = UITheme.label(
+		"Paste the spectator key supplied by your world host.", 13, Color(0.55, 0.65, 0.66)
 	)
+	instructions.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(instructions)
 	_key = LineEdit.new()
 	_key.placeholder_text = "Spectator key"
 	_key.secret = true

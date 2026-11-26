@@ -96,6 +96,15 @@ def create_app(sessions, authoring):
         result = await authoring.edit_model(session, await request.json())
         return web.json_response(result, status=202)
 
+    async def image(request):
+        await get_session(request)
+        image = bytearray()
+        async for chunk in request.content.iter_chunked(1 << 16):
+            image += chunk
+            if len(image) > authoring.image_max_bytes:
+                raise ValueError(f"image exceeds {authoring.image_max_bytes} bytes")
+        return web.json_response(await authoring.publish_image(bytes(image)))
+
     async def job(request):
         session = await get_session(request)
         try:
@@ -124,6 +133,7 @@ def create_app(sessions, authoring):
     app.router.add_post("/bake/scripts", script)
     app.router.add_post("/bake/variants", variant)
     app.router.add_post("/bake/edits", edit_model)
+    app.router.add_post("/bake/images", image)
     app.router.add_get("/bake/jobs/{identity}", job)
     app.router.add_get("/health", health)
     app.on_cleanup.append(cleanup)

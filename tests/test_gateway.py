@@ -2,10 +2,10 @@
 
 import asyncio
 import json
+import struct
 from copy import deepcopy
 
 import pytest
-from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from websockets.asyncio.server import serve
 
@@ -17,9 +17,7 @@ from gateway.schema import TOOLS, validate
 from gateway.session import Session, Sessions
 
 
-def test_join_cli_saves_private_key_and_continues_the_joined_session(tmp_path, monkeypatch):
-    monkeypatch.delenv("AMBERGRIS_JOIN_AUTH", raising=False)
-
+def test_join_cli_saves_private_key_and_continues_the_joined_session(tmp_path):
     async def run():
         names = set()
         connections = 0
@@ -108,39 +106,6 @@ def test_join_cli_saves_private_key_and_continues_the_joined_session(tmp_path, m
                         )
                     )
                 assert names == {"New player"}
-
-    asyncio.run(run())
-
-
-def test_join_password_is_sent_only_to_join(tmp_path, monkeypatch):
-    async def run():
-        async def join(request):
-            if request.headers.get("Authorization") != "Basic cGxheWVyOmZpeHR1cmUtcGFzc3dvcmQ=":
-                raise web.HTTPUnauthorized()
-            return web.json_response({"player": "p:9", "key": "fixture-new-key"})
-
-        async def look(request):
-            assert request.headers["Authorization"] == "Bearer fixture-new-key"
-            return web.json_response({"things": []})
-
-        app = web.Application()
-        app.router.add_post("/join", join)
-        app.router.add_post("/tools/look", look)
-        async with TestClient(TestServer(app)) as client:
-            address = str(client.make_url("/")).rstrip("/")
-            path = tmp_path / "new.key"
-            arguments = ["--gateway", address, "join", "New player", "--key-file", str(path)]
-            monkeypatch.delenv("AMBERGRIS_JOIN_AUTH", raising=False)
-            assert await cli.run(cli.parser().parse_args(arguments)) == {
-                "error": "unauthorized",
-                "status": 401,
-            }
-            assert not path.exists()
-            monkeypatch.setenv("AMBERGRIS_JOIN_AUTH", "player:fixture-password")
-            assert (await cli.run(cli.parser().parse_args(arguments)))["player"] == "p:9"
-            assert await cli.run(
-                cli.parser().parse_args(["--gateway", address, "--key-file", str(path), "look"])
-            ) == {"things": []}
 
     asyncio.run(run())
 
@@ -481,6 +446,82 @@ def test_http_mcp_shape_origins_auth_and_missing_services():
         async with client.get("/health") as reply:
             assert reply.status == 200
             assert (await reply.json())["bake"] == "unavailable"
+        await client.close()
+
+    asyncio.run(run())
+
+
+def png(width, height):
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    rows = b"".join(b"\x00" + b"\x40\x80\x20" * width for _ in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_images_publish_by_content_hash_within_limits(tmp_path):
+    import hashlib
+
+    async def run():
+        authoring = Authoring(assets=tmp_path)
+        image = png(3, 2)
+        published = await authoring.publish_image(image)
+        identity = hashlib.sha256(image).hexdigest()
+        assert published == {"ok": True, "image": identity, "width": 3, "height": 2}
+        assert (tmp_path / identity / "albedo.png").read_bytes() == image
+        assert await authoring.publish_image(image) == published
+        assert sorted(path.name for path in (tmp_path / identity).iterdir()) == [
+            "albedo-1024.ktx2",
+            "albedo-256.ktx2",
+            "albedo.ktx2",
+            "albedo.png",
+        ]
+
+        def ktx2(path):
+            # KTX2 header: identifier, vkFormat, typeSize, width, height, depth, layers,
+            # faces, levels, supercompression (1 is BasisLZ).
+            data = path.read_bytes()
+            assert data[:12] == b"\xabKTX 20\xbb\r\n\x1a\n"
+            fields = struct.unpack("<9I", data[12:48])
+            return {"size": fields[2:4], "levels": fields[7], "scheme": fields[8]}
+
+        # Viewers fetch Basis copies with every mipmap from small to large, at the
+        # nearest power-of-two sides, none larger than the original.
+        wide = png(2048, 600)
+        directory = tmp_path / (await authoring.publish_image(wide))["image"]
+        levels = {
+            name: ktx2(directory / name)
+            for name in ("albedo-256.ktx2", "albedo-1024.ktx2", "albedo.ktx2")
+        }
+        assert levels == {
+            "albedo-256.ktx2": {"size": (256, 64), "levels": 9, "scheme": 1},
+            "albedo-1024.ktx2": {"size": (1024, 256), "levels": 11, "scheme": 1},
+            "albedo.ktx2": {"size": (2048, 512), "levels": 12, "scheme": 1},
+        }
+        assert ktx2(tmp_path / identity / "albedo-256.ktx2")["size"] == (4, 2)
+        for bad, problem in (
+            (b"GIF89a", "must be a PNG"),
+            (image[:-4], "truncated"),
+            (png(authoring.limits["IMAGE_MAX_PX"] + 1, 1), "pixels"),
+        ):
+            with pytest.raises(ValueError, match=problem):
+                await authoring.publish_image(bad)
+        with pytest.raises(ValueError, match="not configured"):
+            await Authoring().publish_image(image)
+
+        client = TestClient(TestServer(create_app(Sessions("ws://127.0.0.1:1"), authoring)))
+        await client.start_server()
+        async with client.post("/bake/images", data=image) as reply:
+            assert reply.status == 401
         await client.close()
 
     asyncio.run(run())
